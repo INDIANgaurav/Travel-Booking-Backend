@@ -371,16 +371,36 @@ export const getMyOfflineTopUps = async (req: AuthRequest, res: Response) => {
 // @access  Private (Admin)
 export const approveOfflineTopUp = async (req: AuthRequest, res: Response) => {
   try {
-    const request = await OfflineTopUpRequest.findById(req.params.id);
-    if (!request) return res.status(404).json({ message: 'Request not found' });
-    if (request.status !== 'PENDING') return res.status(400).json({ message: 'Request already processed' });
+    const request = await OfflineTopUpRequest.findOneAndUpdate(
+      { _id: req.params.id, status: 'PENDING' },
+      {
+        $set: {
+          status: 'APPROVED',
+          processedBy: req.user._id,
+          processedAt: new Date()
+        }
+      },
+      { new: true }
+    );
 
-    const agent = await User.findById(request.agentId);
-    if (!agent) return res.status(404).json({ message: 'Agent not found' });
+    if (!request) {
+      const existing = await OfflineTopUpRequest.findById(req.params.id).lean();
+      if (!existing) return res.status(404).json({ message: 'Request not found' });
+      return res.status(400).json({ message: 'Request already processed' });
+    }
 
-    // Update wallet
-    agent.walletBalance += request.amount;
-    await agent.save();
+    const agent = await User.findByIdAndUpdate(
+      request.agentId,
+      { $inc: { walletBalance: request.amount } },
+      { new: true }
+    );
+    if (!agent) {
+      await OfflineTopUpRequest.findByIdAndUpdate(request._id, {
+        $set: { status: 'PENDING' },
+        $unset: { processedBy: '', processedAt: '' }
+      });
+      return res.status(404).json({ message: 'Agent not found' });
+    }
 
     // Create Transaction
     await Transaction.create({
@@ -391,12 +411,6 @@ export const approveOfflineTopUp = async (req: AuthRequest, res: Response) => {
       paymentMethod: request.paymentMode,
       surcharge: 0
     });
-
-    // Update Request
-    request.status = 'APPROVED';
-    request.processedBy = req.user._id;
-    request.processedAt = new Date();
-    await request.save();
 
     try {
       await sendWalletTopupEmail(
@@ -421,14 +435,22 @@ export const approveOfflineTopUp = async (req: AuthRequest, res: Response) => {
 // @access  Private (Admin)
 export const rejectOfflineTopUp = async (req: AuthRequest, res: Response) => {
   try {
-    const request = await OfflineTopUpRequest.findById(req.params.id);
-    if (!request) return res.status(404).json({ message: 'Request not found' });
-    if (request.status !== 'PENDING') return res.status(400).json({ message: 'Request already processed' });
-
-    request.status = 'REJECTED';
-    request.processedBy = req.user._id;
-    request.processedAt = new Date();
-    await request.save();
+    const request = await OfflineTopUpRequest.findOneAndUpdate(
+      { _id: req.params.id, status: 'PENDING' },
+      {
+        $set: {
+          status: 'REJECTED',
+          processedBy: req.user._id,
+          processedAt: new Date()
+        }
+      },
+      { new: true }
+    );
+    if (!request) {
+      const existing = await OfflineTopUpRequest.findById(req.params.id).lean();
+      if (!existing) return res.status(404).json({ message: 'Request not found' });
+      return res.status(400).json({ message: 'Request already processed' });
+    }
 
     res.json({ message: 'Request rejected', request });
   } catch (error: any) {
@@ -443,28 +465,33 @@ export const rejectOfflineTopUp = async (req: AuthRequest, res: Response) => {
 // @access  Private (B2B Agent)
 export const submitWithdrawalRequest = async (req: AuthRequest, res: Response) => {
   try {
-    const { amount, bankDetails } = req.body;
-    if (!amount || amount <= 0) return res.status(400).json({ message: 'Invalid amount' });
+    const numericAmount = Number(req.body.amount);
+    const { bankDetails } = req.body;
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) return res.status(400).json({ message: 'Invalid amount' });
     if (!bankDetails) return res.status(400).json({ message: 'Bank details required' });
 
-    const agent = await User.findById(req.user._id);
-    if (!agent) return res.status(404).json({ message: 'Agent not found' });
-    if (agent.walletBalance < amount) return res.status(400).json({ message: 'Insufficient wallet balance' });
-
-    // Deduct immediately to freeze funds
-    agent.walletBalance -= amount;
-    await agent.save();
+    // Atomically deduct balance only if sufficient funds exist
+    const agent = await User.findOneAndUpdate(
+      { _id: req.user._id, walletBalance: { $gte: numericAmount } },
+      { $inc: { walletBalance: -numericAmount } },
+      { new: true }
+    );
+    if (!agent) {
+      const existing = await User.findById(req.user._id).select('walletBalance').lean();
+      if (!existing) return res.status(404).json({ message: 'Agent not found' });
+      return res.status(400).json({ message: 'Insufficient wallet balance' });
+    }
 
     const request = new WithdrawalRequest({
       agentId: req.user._id,
-      amount,
+      amount: numericAmount,
       bankDetails,
     });
     await request.save();
 
     await Transaction.create({
       user: agent._id,
-      amount,
+      amount: numericAmount,
       type: 'DEBIT',
       description: `Withdrawal Request Submitted (Pending Approval)`,
       paymentMethod: 'BANK_TRANSFER'
@@ -472,7 +499,7 @@ export const submitWithdrawalRequest = async (req: AuthRequest, res: Response) =
 
     await createAdminNotification(
       'Withdrawal Request',
-      `${req.user.name} requested a withdrawal of ₹${amount}.`,
+      `${req.user.name} requested a withdrawal of ₹${numericAmount}.`,
       'SYSTEM',
       '/admin/withdrawals'
     );
@@ -517,21 +544,30 @@ export const getAllWithdrawalRequests = async (req: AuthRequest, res: Response) 
 export const updateWithdrawalRequest = async (req: AuthRequest, res: Response) => {
   try {
     const { status, adminRemarks } = req.body; // 'APPROVED' or 'REJECTED'
-    const request = await WithdrawalRequest.findById(req.params.id);
-    
-    if (!request) return res.status(404).json({ message: 'Request not found' });
-    if (request.status !== 'PENDING') return res.status(400).json({ message: `Request already ${request.status}` });
+    if (status !== 'APPROVED' && status !== 'REJECTED') {
+      return res.status(400).json({ message: 'Invalid status' });
+    }
 
-    request.status = status;
-    request.adminRemarks = adminRemarks;
+    const request = await WithdrawalRequest.findOneAndUpdate(
+      { _id: req.params.id, status: 'PENDING' },
+      { $set: { status, adminRemarks } },
+      { new: true }
+    );
+    
+    if (!request) {
+      const existing = await WithdrawalRequest.findById(req.params.id).lean();
+      if (!existing) return res.status(404).json({ message: 'Request not found' });
+      return res.status(400).json({ message: `Request already ${existing.status}` });
+    }
     
     if (status === 'REJECTED') {
-      // Refund the wallet
-      const agent = await User.findById(request.agentId);
+      // Atomically refund the wallet
+      const agent = await User.findByIdAndUpdate(
+        request.agentId,
+        { $inc: { walletBalance: request.amount } },
+        { new: true }
+      );
       if (agent) {
-        agent.walletBalance += request.amount;
-        await agent.save();
-        
         await Transaction.create({
           user: agent._id,
           amount: request.amount,
@@ -540,12 +576,8 @@ export const updateWithdrawalRequest = async (req: AuthRequest, res: Response) =
           paymentMethod: 'BANK_TRANSFER'
         });
       }
-    } else if (status === 'APPROVED') {
-      // Wallet was already deducted, just log the final approval transaction if desired
-      // We can also just leave the original DEBIT transaction as it is, or update its description
     }
     
-    await request.save();
     res.json(request);
   } catch (error: any) {
     res.status(500).json({ message: error.message });

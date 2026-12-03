@@ -76,32 +76,39 @@ export const processCancellation = async (req: Request, res: Response) => {
   try {
     const { bookingId } = req.params;
     const { passengerIds, cancellationPenalty, platformFee, refundAmount } = req.body;
-    
-    const adminId = (req as any).user._id;
 
-    const booking = await Booking.findById(bookingId).populate('user');
-    
-    if (!booking) {
-      return res.status(404).json({ message: 'Booking not found' });
-    }
-
-    if (booking.status !== 'CANCEL_PENDING') {
-      return res.status(400).json({ message: 'Booking is not pending cancellation.' });
-    }
-
-    const user = await User.findById((booking.user as any)._id);
-    if (!user) {
-      return res.status(404).json({ message: 'User not found' });
-    }
-    
     if (typeof refundAmount !== 'number' || refundAmount < 0) {
       return res.status(400).json({ message: 'Invalid refund amount.' });
     }
 
-    // Update passengers
+    // Atomically claim CANCEL_PENDING booking so concurrent admin calls cannot double-refund
+    const booking = await Booking.findOneAndUpdate(
+      { _id: bookingId, status: 'CANCEL_PENDING' },
+      {
+        $set: {
+          status: 'CANCELLED',
+          cancelledAt: new Date(),
+          refundStatus: 'COMPLETED',
+          cancellationPenalty,
+          platformFee,
+          refundAmount
+        }
+      },
+      { new: true }
+    );
+
+    if (!booking) {
+      const existing = await Booking.findById(bookingId).select('status').lean();
+      if (!existing) {
+        return res.status(404).json({ message: 'Booking not found' });
+      }
+      return res.status(400).json({ message: 'Booking is not pending cancellation.' });
+    }
+
+    // Update passengers & downgrade to PARTIALLY_CANCELLED if any remain active
     let allPassengersCancelled = true;
-    booking.details.passengers?.forEach((pax: any) => {
-      if (passengerIds.includes(pax._id.toString())) {
+    booking.details?.passengers?.forEach((pax: any) => {
+      if (Array.isArray(passengerIds) && passengerIds.includes(pax._id.toString())) {
         pax.status = 'CANCELLED';
       }
       if (pax.status !== 'CANCELLED') {
@@ -109,44 +116,47 @@ export const processCancellation = async (req: Request, res: Response) => {
       }
     });
 
-    booking.status = allPassengersCancelled ? 'CANCELLED' : 'PARTIALLY_CANCELLED';
-    booking.cancelledAt = new Date();
-    booking.refundStatus = 'COMPLETED';
-    booking.cancellationPenalty = cancellationPenalty;
-    booking.platformFee = platformFee;
-    booking.refundAmount = refundAmount;
-
-    // Credit Agent's Wallet
-    if (refundAmount > 0) {
-      user.walletBalance = (user.walletBalance || 0) + refundAmount;
-      await user.save();
-
-      // Create Transaction
-      const transaction = new Transaction({
-        user: user._id,
-        type: 'CREDIT',
-        amount: refundAmount,
-        description: `Refund for Cancellation - PNR: ${booking.details.pnr || booking.bookingId}`,
-        paymentMethod: 'WALLET',
-        referenceNo: booking.bookingId,
-        pnr: booking.details.pnr,
-        penalty: cancellationPenalty,
-        grossAmount: refundAmount,
-        netAmountDebited: 0
-      });
-      await transaction.save();
-
+    if (!allPassengersCancelled) {
+      booking.status = 'PARTIALLY_CANCELLED';
     }
-
+    booking.markModified('details');
     await booking.save();
 
-    try {
-      await sendCancellationEmail(
-        user.email,
-        user.name || 'Agent',
-        booking.details?.pnr || booking.bookingId,
-        refundAmount
+    let user: any = null;
+    if (refundAmount > 0) {
+      user = await User.findByIdAndUpdate(
+        booking.user,
+        { $inc: { walletBalance: refundAmount } },
+        { new: true }
       );
+      if (user) {
+        const transaction = new Transaction({
+          user: user._id,
+          type: 'CREDIT',
+          amount: refundAmount,
+          description: `Refund for Cancellation - PNR: ${booking.details?.pnr || booking.bookingId}`,
+          paymentMethod: 'WALLET',
+          referenceNo: booking.bookingId,
+          pnr: booking.details?.pnr,
+          penalty: cancellationPenalty,
+          grossAmount: refundAmount,
+          netAmountDebited: 0
+        });
+        await transaction.save();
+      }
+    } else {
+      user = await User.findById(booking.user);
+    }
+
+    try {
+      if (user?.email) {
+        await sendCancellationEmail(
+          user.email,
+          user.name || 'Agent',
+          booking.details?.pnr || booking.bookingId,
+          refundAmount
+        );
+      }
     } catch (e) {
       console.error('Failed to send cancellation email:', e);
     }

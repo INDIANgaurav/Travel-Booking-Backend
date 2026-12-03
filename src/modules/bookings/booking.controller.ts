@@ -62,8 +62,40 @@ export const getMyBookings = async (req: AuthRequest, res: Response) => {
   }
 };
 
+const isTransientTxnError = (err: any): boolean => {
+  if (!err) return false;
+  if (typeof err.hasErrorLabel === 'function' && err.hasErrorLabel('TransientTransactionError')) return true;
+  if (Array.isArray(err.errorLabels) && err.errorLabels.includes('TransientTransactionError')) return true;
+  return err.code === 112 || err.codeName === 'WriteConflict';
+};
+
+async function runTxnWithRetry<T>(fn: (session: any) => Promise<T>, maxAttempts = 15): Promise<T> {
+  const mongoose = require('mongoose');
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const txnSession = await mongoose.startSession();
+    txnSession.startTransaction();
+    try {
+      const result = await fn(txnSession);
+      await txnSession.commitTransaction();
+      txnSession.endSession();
+      return result;
+    } catch (err: any) {
+      try {
+        if (txnSession.inTransaction()) await txnSession.abortTransaction();
+      } catch {}
+      txnSession.endSession();
+
+      if (isTransientTxnError(err) && attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 20 + Math.floor(Math.random() * 60) * attempt));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw new Error('Transaction failed after max retries');
+}
+
 export const createFlightBooking = async (req: AuthRequest, res: Response) => {
-  let session;
   let effectiveIdempotencyKey: string | undefined;
   try {
     const { totalAmount, details, date, bookingMode = 'PERSONAL', paymentMethod = 'RAZORPAY', idempotencyKey, promoCode } = req.body;
@@ -241,15 +273,15 @@ export const createFlightBooking = async (req: AuthRequest, res: Response) => {
     } catch (atomicErr: any) {
       if (atomicErr.code === 11000) {
         console.log(`[ATOMIC CONCURRENCY LOCK] Simultaneous request blocked by partial unique index! Waiting for winner order...`);
-        // Poll for winner thread's razorpayOrderId (up to 3 seconds)
-        for (let attempt = 0; attempt < 6; attempt++) {
+        // Poll for winner thread's razorpayOrderId or WALLET bookingId (up to 4 seconds)
+        for (let attempt = 0; attempt < 8; attempt++) {
           await new Promise(r => setTimeout(r, 500));
           const winnerAttempt = await CheckoutAttempt.findOne({
             user: req.user._id,
-            checkoutFingerprint,
-            status: { $in: ['INITIATED', 'ORDER_CREATED'] }
-          });
-          if (winnerAttempt && winnerAttempt.razorpayOrderId) {
+            $or: [{ idempotencyKey: effectiveIdempotencyKey }, { checkoutFingerprint }],
+            status: { $in: ['INITIATED', 'ORDER_CREATED', 'CONFIRMED'] }
+          }).sort({ createdAt: -1 });
+          if (winnerAttempt?.razorpayOrderId) {
             const winnerBooking = await Booking.findOne({ razorpayOrderId: winnerAttempt.razorpayOrderId });
             return res.status(200).json({
               booking: winnerBooking,
@@ -259,7 +291,16 @@ export const createFlightBooking = async (req: AuthRequest, res: Response) => {
               isReusedOrder: true
             });
           }
+          if (winnerAttempt?.status === 'CONFIRMED' && winnerAttempt?.bookingId) {
+            const winnerBooking = await Booking.findOne({ bookingId: winnerAttempt.bookingId });
+            return res.status(200).json({
+              booking: winnerBooking,
+              isReusedOrder: true,
+              message: 'Duplicate booking request detected; returning existing booking'
+            });
+          }
         }
+        return res.status(409).json({ message: 'A booking request for this flight is already being processed. Please wait a moment.' });
       }
       throw atomicErr;
     }
@@ -279,129 +320,128 @@ export const createFlightBooking = async (req: AuthRequest, res: Response) => {
     }
 
     if (paymentMethod === 'WALLET') {
-      const mongoose = require('mongoose');
-      session = await mongoose.startSession();
-      session.startTransaction();
-
-      // Check for Idempotency Key in session to prevent duplicate double-charges
-      if (effectiveIdempotencyKey) {
-        const existingBooking = await Booking.findOne({ idempotencyKey: effectiveIdempotencyKey }).session(session);
-        if (existingBooking) {
-          await session.abortTransaction();
-          session.endSession();
-          return res.status(200).json({ message: 'Duplicate booking request detected; returning existing booking', booking: existingBooking });
-        }
-      }
-
-      // Pre-Booking Supplier Validation
       const Supplier = require('../supplier/supplier.model').default;
       const supplierId = details?.supplierId;
       const flightCostToSupplier = details?.nexus_total_price || details?.baseFare || 0;
-      let supplierDoc = null;
 
-      if (supplierId && flightCostToSupplier > 0) {
-        if (details?.isSeriesFare) {
-          // Internal Agent-Supplier (Series Fare)
-          // We owe them the Base Fare, so we CREDIT their wallet
-          const AgentSupplier = require('../users/user.model').default;
-          const WalletTransaction = require('../wallet/wallet.model').Transaction;
-          const agentSupplierDoc = await AgentSupplier.findById(supplierId).session(session);
-          
-          if (agentSupplierDoc) {
-            agentSupplierDoc.walletBalance += flightCostToSupplier;
-            await agentSupplierDoc.save({ session });
-            
-            const isSelfConsumption = req.user._id.toString() === supplierId.toString();
-            if (isSelfConsumption) details.isSelfConsumption = true;
-            
-            await WalletTransaction.create([{
-              user: agentSupplierDoc._id,
-              type: 'CREDIT',
-              amount: flightCostToSupplier,
-              description: isSelfConsumption ? `Self-Consumption Seat Block (User: ${req.user._id})` : `Series Fare Sale Credit (Booking by User: ${req.user._id})`,
-              grossAmount: flightCostToSupplier,
-              netAmountDebited: 0
-            }], { session });
+      type WalletTxnOutcome =
+        | { kind: 'EXISTING'; booking: any }
+        | { kind: 'ERROR'; status: number; message: string }
+        | { kind: 'CREATED'; booking: any };
+
+      const outcome = await runTxnWithRetry<WalletTxnOutcome>(async (txnSession) => {
+        if (effectiveIdempotencyKey) {
+          const existingBooking = await Booking.findOne({ idempotencyKey: effectiveIdempotencyKey }).session(txnSession);
+          if (existingBooking) {
+            return { kind: 'EXISTING', booking: existingBooking };
           }
-        } else {
-          // External API Supplier (e.g. Nexus DMC)
-          // Admin pays them, so we DEDUCT from their prepaid balance
-          supplierDoc = await Supplier.findById(supplierId).session(session);
-          if (!supplierDoc) {
-            await session.abortTransaction();
-            session.endSession();
-            return res.status(400).json({ message: 'Linked supplier account not found' });
-          }
-          if ((supplierDoc.balance + supplierDoc.creditLimit) < flightCostToSupplier) {
-            await session.abortTransaction();
-            session.endSession();
-            return res.status(400).json({ message: 'System error: Unable to fulfill booking at this time (Supplier Funds Insufficient).' });
-          }
-          // Deduct from supplier balance
-          supplierDoc.balance -= flightCostToSupplier;
-          await supplierDoc.save({ session });
-          
-          // Record supplier transaction
-          const SupplierTransaction = require('../supplier/supplierTransaction.model').default;
-          await SupplierTransaction.create([{
-            supplierId: supplierDoc._id,
-            type: 'DEDUCTION',
-            amount: flightCostToSupplier,
-            description: `Flight Booking Deduction (User: ${req.user._id}, Amt: ${flightCostToSupplier})`
-          }], { session });
         }
-      }
 
-      const user = await User.findOneAndUpdate(
-        { _id: req.user._id, walletBalance: { $gte: totalAmount } },
-        { $inc: { walletBalance: -totalAmount } },
-        { session, new: true }
-      );
+        if (supplierId && flightCostToSupplier > 0) {
+          if (details?.isSeriesFare) {
+            const AgentSupplier = require('../users/user.model').default;
+            const agentSupplierDoc = await AgentSupplier.findByIdAndUpdate(
+              supplierId,
+              { $inc: { walletBalance: flightCostToSupplier } },
+              { session: txnSession, new: true }
+            );
 
-      if (!user) {
-        await session.abortTransaction();
-        session.endSession();
-        return res.status(400).json({ message: 'Insufficient wallet balance' });
-      }
+            if (agentSupplierDoc) {
+              const isSelfConsumption = req.user._id.toString() === supplierId.toString();
+              if (isSelfConsumption) details.isSelfConsumption = true;
 
-      const bookingId = await generateSecureBookingId('FL');
-      const newBooking = new Booking({
-        user: req.user._id,
-        bookingId,
-        type: 'FLIGHT',
-        bookingMode,
-        paymentMethod,
-        status: 'TICKETING_IN_PROGRESS',
-        totalAmount,
-        promoCodeApplied: finalPromoCode,
-        discountAmount: finalDiscountAmount,
-        date,
-        details,
-        idempotencyKey: effectiveIdempotencyKey,
-        checkoutFingerprint,
-        passengerFingerprint,
-        flightFingerprint
+              await Transaction.create([{
+                user: agentSupplierDoc._id,
+                type: 'CREDIT',
+                amount: flightCostToSupplier,
+                description: isSelfConsumption ? `Self-Consumption Seat Block (User: ${req.user._id})` : `Series Fare Sale Credit (Booking by User: ${req.user._id})`,
+                grossAmount: flightCostToSupplier,
+                netAmountDebited: 0
+              }], { session: txnSession });
+            }
+          } else {
+            const supplierDoc = await Supplier.findOneAndUpdate(
+              { _id: supplierId, $expr: { $gte: [{ $add: ['$balance', '$creditLimit'] }, flightCostToSupplier] } },
+              { $inc: { balance: -flightCostToSupplier } },
+              { session: txnSession, new: true }
+            );
+            if (!supplierDoc) {
+              const exists = await Supplier.findById(supplierId).session(txnSession).select('_id').lean();
+              if (!exists) return { kind: 'ERROR', status: 400, message: 'Linked supplier account not found' };
+              return { kind: 'ERROR', status: 400, message: 'System error: Unable to fulfill booking at this time (Supplier Funds Insufficient).' };
+            }
+
+            const SupplierTransaction = require('../supplier/supplierTransaction.model').default;
+            await SupplierTransaction.create([{
+              supplierId: supplierDoc._id,
+              type: 'DEDUCTION',
+              amount: flightCostToSupplier,
+              description: `Flight Booking Deduction (User: ${req.user._id}, Amt: ${flightCostToSupplier})`
+            }], { session: txnSession });
+          }
+        }
+
+        const user = await User.findOneAndUpdate(
+          { _id: req.user._id, walletBalance: { $gte: totalAmount } },
+          { $inc: { walletBalance: -totalAmount } },
+          { session: txnSession, new: true }
+        );
+
+        if (!user) {
+          return { kind: 'ERROR', status: 400, message: 'Insufficient wallet balance' };
+        }
+
+        const bookingId = await generateSecureBookingId('FL');
+        const createdBooking = new Booking({
+          user: req.user._id,
+          bookingId,
+          type: 'FLIGHT',
+          bookingMode,
+          paymentMethod,
+          status: 'TICKETING_IN_PROGRESS',
+          totalAmount,
+          promoCodeApplied: finalPromoCode,
+          discountAmount: finalDiscountAmount,
+          date,
+          details,
+          idempotencyKey: effectiveIdempotencyKey,
+          checkoutFingerprint,
+          passengerFingerprint,
+          flightFingerprint
+        });
+
+        await createdBooking.save({ session: txnSession });
+        if (checkoutAttemptDoc) {
+          await CheckoutAttempt.updateOne(
+            { _id: checkoutAttemptDoc._id },
+            { $set: { status: 'CONFIRMED', bookingId: createdBooking.bookingId } },
+            { session: txnSession }
+          );
+        }
+
+        await Transaction.create([{
+          user: req.user._id,
+          type: 'DEBIT',
+          amount: totalAmount,
+          description: `Flight Booking Debit: ${createdBooking.bookingId}`,
+          paymentMethod: 'WALLET',
+          pnr: createdBooking.bookingId
+        }], { session: txnSession });
+
+        return { kind: 'CREATED', booking: createdBooking };
       });
 
-      await newBooking.save({ session });
-      if (checkoutAttemptDoc) {
-        checkoutAttemptDoc.status = 'CONFIRMED';
-        checkoutAttemptDoc.bookingId = newBooking.bookingId;
-        await checkoutAttemptDoc.save({ session });
+      if (outcome.kind === 'EXISTING') {
+        return res.status(200).json({ message: 'Duplicate booking request detected; returning existing booking', booking: outcome.booking });
+      }
+      if (outcome.kind === 'ERROR') {
+        if (checkoutAttemptDoc) {
+          await CheckoutAttempt.updateOne({ _id: checkoutAttemptDoc._id }, { $set: { status: 'FAILED' } }).catch(() => {});
+        }
+        return res.status(outcome.status).json({ message: outcome.message });
       }
 
-      await Transaction.create([{
-        user: req.user._id,
-        type: 'DEBIT',
-        amount: totalAmount,
-        description: `Flight Booking Debit: ${newBooking.bookingId}`,
-        paymentMethod: 'WALLET',
-        pnr: newBooking.bookingId
-      }], { session });
-
-      await session.commitTransaction();
-      session.endSession();
-      session = undefined; // clear session so we don't abort it in generic catch
+      const newBooking = outcome.booking;
 
       let apiBookingFailed = false;
       let isUncertainTimeout = false;
@@ -432,60 +472,68 @@ export const createFlightBooking = async (req: AuthRequest, res: Response) => {
         newBooking.status = 'FAILED_REFUNDING';
         await newBooking.save();
 
-        // Rollback Wallet Deduction via new transaction
-        const refundSession = await mongoose.startSession();
-        refundSession.startTransaction();
+        // Rollback Wallet Deduction via retryable transaction
         try {
-          // 1. Rollback User Wallet
-          await User.findByIdAndUpdate(req.user._id, { $inc: { walletBalance: totalAmount } }, { session: refundSession });
-          await Transaction.create([{
-            user: req.user._id, 
-            type: 'CREDIT', 
-            amount: totalAmount,
-            description: `Refund for failed Flight Booking: ${newBooking.bookingId}`, 
-            paymentMethod: 'WALLET',
-            pnr: newBooking.bookingId
-          }], { session: refundSession });
-          
-          // 2. Rollback Supplier/Agent Wallet
-          if (supplierId && flightCostToSupplier > 0) {
-            if (details?.isSeriesFare) {
-              const AgentSupplier = require('../users/user.model').default;
-              const WalletTransaction = require('../wallet/wallet.model').Transaction;
-              await AgentSupplier.findByIdAndUpdate(supplierId, { $inc: { walletBalance: -flightCostToSupplier } }, { session: refundSession });
-              await WalletTransaction.create([{
-                user: supplierId,
-                type: 'DEBIT',
-                amount: flightCostToSupplier,
-                description: `Series Fare Sale Rollback (Booking Failed)`,
-                grossAmount: flightCostToSupplier,
-                netAmountDebited: flightCostToSupplier
-              }], { session: refundSession });
-            } else {
-              const Supplier = require('../supplier/supplier.model').default;
-              const SupplierTransaction = require('../supplier/supplierTransaction.model').default;
-              await Supplier.findByIdAndUpdate(supplierId, { $inc: { balance: flightCostToSupplier } }, { session: refundSession });
-              await SupplierTransaction.create([{
-                supplierId,
-                type: 'REFUND',
-                amount: flightCostToSupplier,
-                description: `Flight Booking Rollback (Failed API Call, Amt: ${flightCostToSupplier})`
-              }], { session: refundSession });
+          await runTxnWithRetry(async (refundSession) => {
+            // 1. Rollback User Wallet
+            await User.findByIdAndUpdate(req.user._id, { $inc: { walletBalance: totalAmount } }, { session: refundSession });
+            await Transaction.create([{
+              user: req.user._id, 
+              type: 'CREDIT', 
+              amount: totalAmount,
+              description: `Refund for failed Flight Booking: ${newBooking.bookingId}`, 
+              paymentMethod: 'WALLET',
+              pnr: newBooking.bookingId
+            }], { session: refundSession });
+            
+            // 2. Rollback Supplier/Agent Wallet
+            if (supplierId && flightCostToSupplier > 0) {
+              if (details?.isSeriesFare) {
+                const AgentSupplier = require('../users/user.model').default;
+                await AgentSupplier.findByIdAndUpdate(supplierId, { $inc: { walletBalance: -flightCostToSupplier } }, { session: refundSession });
+                await Transaction.create([{
+                  user: supplierId,
+                  type: 'DEBIT',
+                  amount: flightCostToSupplier,
+                  description: `Series Fare Sale Rollback (Booking Failed)`,
+                  grossAmount: flightCostToSupplier,
+                  netAmountDebited: flightCostToSupplier
+                }], { session: refundSession });
+              } else {
+                const SupplierTransaction = require('../supplier/supplierTransaction.model').default;
+                await Supplier.findByIdAndUpdate(supplierId, { $inc: { balance: flightCostToSupplier } }, { session: refundSession });
+                await SupplierTransaction.create([{
+                  supplierId,
+                  type: 'REFUND',
+                  amount: flightCostToSupplier,
+                  description: `Flight Booking Rollback (Failed API Call, Amt: ${flightCostToSupplier})`
+                }], { session: refundSession });
+              }
             }
-          }
 
+            await Booking.updateOne(
+              { _id: newBooking._id },
+              {
+                $set: {
+                  status: 'FAILED',
+                  cancellationReason: 'Flight Booking API Failed - Auto Refunded',
+                  refundAmount: totalAmount,
+                  refundStatus: 'COMPLETED'
+                }
+              },
+              { session: refundSession }
+            );
+          });
+
+          if (checkoutAttemptDoc) {
+            await CheckoutAttempt.updateOne({ _id: checkoutAttemptDoc._id }, { $set: { status: 'FAILED' } }).catch(() => {});
+          }
           newBooking.status = 'FAILED';
           newBooking.cancellationReason = 'Flight Booking API Failed - Auto Refunded';
           newBooking.refundAmount = totalAmount;
           newBooking.refundStatus = 'COMPLETED';
-          await newBooking.save({ session: refundSession });
-
-          await refundSession.commitTransaction();
         } catch (refundError) {
-          await refundSession.abortTransaction();
           console.error("Critical Refund Failure:", refundError);
-        } finally {
-          refundSession.endSession();
         }
         
         return res.status(200).json({ 
@@ -600,12 +648,6 @@ export const createFlightBooking = async (req: AuthRequest, res: Response) => {
     });
 
   } catch (error: any) {
-    if (session) {
-      try {
-        await session.abortTransaction();
-      } catch (_) {}
-      session.endSession();
-    }
     console.error('Error creating flight booking:', error);
 
     // If concurrent wallet conflict or race occurred, check if twin request succeeded

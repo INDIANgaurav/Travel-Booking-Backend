@@ -88,20 +88,29 @@ export const updatePaymentStatus = async (req: AuthRequest, res: Response) => {
   try {
     const { id } = req.params;
     const { status } = req.body;
+    if (status !== 'APPROVED' && status !== 'REJECTED') {
+      return res.status(400).json({ message: 'Invalid payment status' });
+    }
 
-    const payment = await PaymentRecord.findById(id);
-    if (!payment) return res.status(404).json({ message: 'Payment not found' });
-    if (payment.status !== 'PENDING') return res.status(400).json({ message: 'Payment is already processed' });
-
-    payment.status = status;
-    payment.processedBy = req.user._id;
-    await payment.save();
+    const payment = await PaymentRecord.findOneAndUpdate(
+      { _id: id, status: 'PENDING' },
+      { $set: { status, processedBy: req.user._id } },
+      { new: true }
+    );
+    if (!payment) {
+      const existing = await PaymentRecord.findById(id).lean();
+      if (!existing) return res.status(404).json({ message: 'Payment not found' });
+      return res.status(400).json({ message: 'Payment is already processed' });
+    }
 
     if (status === 'APPROVED') {
-      const user = await User.findById(payment.agency);
-      if (user) {
-        if (payment.type === 'INCOMING') {
-          user.walletBalance += payment.depositAmount;
+      if (payment.type === 'INCOMING') {
+        const user = await User.findByIdAndUpdate(
+          payment.agency,
+          { $inc: { walletBalance: payment.depositAmount } },
+          { new: true }
+        );
+        if (user) {
           await Transaction.create({
             user: user._id,
             type: 'CREDIT',
@@ -109,21 +118,28 @@ export const updatePaymentStatus = async (req: AuthRequest, res: Response) => {
             description: `Payment ${payment.transactionNo} approved`,
             paymentMethod: payment.paymentMode,
           });
-        } else if (payment.type === 'OUTGOING') {
-          // Check balance again at the time of approval!
-          if (user.walletBalance < payment.depositAmount) {
-            return res.status(400).json({ message: `Cannot approve: Insufficient wallet balance. User only has ₹${user.walletBalance}` });
-          }
-          user.walletBalance -= payment.depositAmount;
-          await Transaction.create({
-            user: user._id,
-            type: 'DEBIT',
-            amount: payment.depositAmount,
-            description: `Payment ${payment.transactionNo} outgoing approved`,
-            paymentMethod: payment.paymentMode,
-          });
         }
-        await user.save();
+      } else if (payment.type === 'OUTGOING') {
+        const user = await User.findOneAndUpdate(
+          { _id: payment.agency, walletBalance: { $gte: payment.depositAmount } },
+          { $inc: { walletBalance: -payment.depositAmount } },
+          { new: true }
+        );
+        if (!user) {
+          await PaymentRecord.findByIdAndUpdate(payment._id, {
+            $set: { status: 'PENDING' },
+            $unset: { processedBy: '' }
+          });
+          const existingUser = await User.findById(payment.agency).select('walletBalance').lean();
+          return res.status(400).json({ message: `Cannot approve: Insufficient wallet balance. User only has ₹${existingUser?.walletBalance ?? 0}` });
+        }
+        await Transaction.create({
+          user: user._id,
+          type: 'DEBIT',
+          amount: payment.depositAmount,
+          description: `Payment ${payment.transactionNo} outgoing approved`,
+          paymentMethod: payment.paymentMode,
+        });
       }
     }
 
