@@ -1,6 +1,35 @@
 import { Request, Response } from 'express';
 import Ticket from './ticket.model';
 import User from '../users/user.model';
+import { createAdminNotification } from '../notifications/notification.controller';
+import { getIo } from '../../config/socket';
+
+const emitTicketSocketEvent = async (
+  event: 'ticket_created' | 'ticket_updated',
+  ticketId: string
+) => {
+  try {
+    const populated = await Ticket.findById(ticketId)
+      .populate('user', 'name email roles')
+      .populate('messages.sender', 'name roles');
+    if (!populated) return null;
+
+    const io = getIo();
+    if (io) {
+      io.to('admin_dashboard').emit(event, populated);
+      const ownerId = (populated.user as any)?._id
+        ? (populated.user as any)._id.toString()
+        : populated.user?.toString();
+      if (ownerId) {
+        io.to(`user_${ownerId}`).emit(event, populated);
+      }
+    }
+    return populated;
+  } catch (err) {
+    console.error(`Failed to emit ${event}:`, err);
+    return null;
+  }
+};
 
 export const createTicket = async (req: Request, res: Response): Promise<void> => {
   try {
@@ -22,7 +51,17 @@ export const createTicket = async (req: Request, res: Response): Promise<void> =
       status: 'Open',
     });
 
-    res.status(201).json({ success: true, data: ticket });
+    const senderName = (req as any).user?.name || 'User';
+    await createAdminNotification(
+      'New Support Ticket',
+      `${senderName} (${priority || 'Medium'}): ${subject}`,
+      'SYSTEM',
+      '/admin/helpdesk'
+    );
+
+    const populated = await emitTicketSocketEvent('ticket_created', ticket._id.toString());
+
+    res.status(201).json({ success: true, data: populated || ticket });
   } catch (error: any) {
     console.error('Error in createTicket:', error);
     res.status(500).json({ success: false, message: 'Server Error' });
@@ -146,7 +185,19 @@ export const replyToTicket = async (req: Request, res: Response): Promise<void> 
 
     await ticket.save();
 
-    res.status(200).json({ success: true, data: ticket });
+    if (!isAdmin) {
+      const senderName = user?.name || 'User';
+      await createAdminNotification(
+        'Support Ticket Reply',
+        `${senderName} replied on: ${ticket.subject}`,
+        'SYSTEM',
+        '/admin/helpdesk'
+      );
+    }
+
+    const populated = await emitTicketSocketEvent('ticket_updated', ticket._id.toString());
+
+    res.status(200).json({ success: true, data: populated || ticket });
   } catch (error: any) {
     console.error('Error in replyToTicket:', error);
     res.status(500).json({ success: false, message: 'Server Error' });
@@ -183,9 +234,9 @@ export const updateTicketStatus = async (req: Request, res: Response): Promise<v
     ticket.status = status;
     await ticket.save();
 
-    res.status(200).json({ success: true, data: ticket });
+    const populated = await emitTicketSocketEvent('ticket_updated', ticket._id.toString());
 
-    res.status(200).json({ success: true, data: ticket });
+    res.status(200).json({ success: true, data: populated || ticket });
   } catch (error: any) {
     console.error('Error in updateTicketStatus:', error);
     res.status(500).json({ success: false, message: 'Server Error' });

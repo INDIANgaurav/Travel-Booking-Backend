@@ -65,6 +65,22 @@ export const initSocket = (server: HttpServer) => {
       }
     });
 
+    // Authenticated users/agents can join their personal room for live helpdesk updates
+    socket.on('join_user_room', (payload?: any) => {
+      try {
+        const token = extractSocketToken(socket, payload);
+        const jwtSecret = process.env.JWT_SECRET;
+        if (!token || !jwtSecret) return;
+
+        const decoded: any = jwt.verify(token, jwtSecret);
+        if (decoded?.id) {
+          socket.join(`user_${decoded.id}`);
+        }
+      } catch (err: any) {
+        console.warn(`[Socket.io Security] Invalid token for join_user_room (${socket.id}): ${err?.message || 'unknown error'}`);
+      }
+    });
+
     socket.on('disconnect', () => {
       console.log(`[Socket.io] Client disconnected: ${socket.id}`);
     });
