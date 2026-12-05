@@ -160,11 +160,36 @@ app.get('/api/health/ready', (_req, res) => {
   }
 });
 
+const ADMIN_AND_INTERNAL_PREFIXES = [
+  '/api/v1/b2b',
+  '/api/webhooks',
+  '/api/health',
+  '/api/auth/profile',
+  '/api/admin',
+  '/api/suppliers',
+  '/api/finance',
+  '/api/reports',
+  '/api/series-fare',
+  '/api/settings',
+  '/api/cancellations',
+  '/api/promos',
+  '/api/festive-banners',
+  '/api/wallet',
+  '/api/group-bookings',
+  '/api/tickets',
+  '/api/bookings',
+];
+
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 200,
-  message: 'Too many requests from this IP, please try again after 15 minutes',
-  skip: (req) => req.originalUrl.startsWith('/api/v1/b2b') || req.originalUrl.startsWith('/api/webhooks') || req.originalUrl.startsWith('/api/health')
+  max: 1500,
+  message: { message: 'Too many requests from this IP, please try again after 15 minutes' },
+  skip: (req) => {
+    const ip = req.ip || '';
+    const isLocalhost = ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+    if (isLocalhost || process.env.NODE_ENV !== 'production') return true;
+    return ADMIN_AND_INTERNAL_PREFIXES.some((prefix) => req.originalUrl.startsWith(prefix));
+  }
 });
 app.use('/api/', apiLimiter);
 

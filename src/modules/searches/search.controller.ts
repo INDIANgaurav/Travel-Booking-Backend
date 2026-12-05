@@ -102,6 +102,14 @@ export const isAirIqOnlyMode = (): boolean => {
   return process.env.AIRIQ_ONLY_MODE === 'true';
 };
 
+/**
+ * Keeps ONLY AirIQ and Fixed Departure (Series Fare) flights active by default.
+ * Set ENABLE_LEGACY_SUPPLIERS=true in environment to re-enable Nexus DMC, GAPI, and static DB flights.
+ */
+export const isNonAirIqExternalDisabled = (): boolean => {
+  return process.env.ENABLE_LEGACY_SUPPLIERS !== 'true';
+};
+
 // @desc    Get recent searches for user
 // @route   GET /api/searches/recent
 // @access  Private
@@ -236,7 +244,7 @@ export const getFlightsData = async (queryParams: any, isAgent: boolean = false,
     ]);
 
     let airIqSupplier = airIqSupplierDb;
-    if (isAirIqOnlyMode() && !airIqSupplier) {
+    if (!airIqSupplier) {
       airIqSupplier = {
         name: 'Air Iq',
         isActive: true,
@@ -328,7 +336,7 @@ export const getFlightsData = async (queryParams: any, isAgent: boolean = false,
 
     // Sub-Task 1: Nexus DMC
     const fetchNexus = async (): Promise<any[]> => {
-      if (isAirIqOnlyMode() || !nexusSupplier || !nexusSupplier.isActive) return [];
+      if (isAirIqOnlyMode() || isNonAirIqExternalDisabled() || !nexusSupplier || !nexusSupplier.isActive) return [];
       try {
         const searchResult = await searchFlightsNexus(segment, pax);
         if (!searchResult || !searchResult.success || !searchResult._data || !searchResult._data.flights || searchResult._data.flights.length === 0) {
@@ -573,7 +581,7 @@ export const getFlightsData = async (queryParams: any, isAgent: boolean = false,
 
     // Sub-Task 3: GAPI Infotech
     const fetchGapi = async (): Promise<any[]> => {
-      if (isAirIqOnlyMode() || !gapiSupplier || !gapiSupplier.isActive) return [];
+      if (isAirIqOnlyMode() || isNonAirIqExternalDisabled() || !gapiSupplier || !gapiSupplier.isActive) return [];
       try {
         const gapiSearchResult = await searchFlightsGapi({ query: queryParams });
         if (!gapiSearchResult || !gapiSearchResult.length) return [];
@@ -890,7 +898,7 @@ export const getFlightsData = async (queryParams: any, isAgent: boolean = false,
 
     // Sub-Task 5: Standard DB Inventory Flights
     const fetchDbFlights = async (): Promise<any[]> => {
-      if (isAirIqOnlyMode()) return [];
+      if (isAirIqOnlyMode() || isNonAirIqExternalDisabled()) return [];
       try {
         const exactDayStart = new Date(targetDate);
         exactDayStart.setUTCHours(0, 0, 0, 0);
@@ -1292,7 +1300,7 @@ export const getCalendarPrices = async (req: AuthRequest, res: Response) => {
     }).lean() : [];
 
     // 2. Fetch from standard DB Flights
-    const dbFlights = !isAirIqOnlyMode() ? await Flight.find({
+    const dbFlights = (!isAirIqOnlyMode() && !isNonAirIqExternalDisabled()) ? await Flight.find({
       departureAirportCode: { $regex: new RegExp(getAirportCodeRegex(originIata), 'i') },
       arrivalAirportCode: { $regex: new RegExp(getAirportCodeRegex(destinationIata), 'i') },
       departureTime: { $gte: today, $lte: endDate }
@@ -1370,7 +1378,7 @@ export const getCalendarPrices = async (req: AuthRequest, res: Response) => {
     });
 
     // 3. Fetch from NexusDMC (only dates available)
-    if (!isAirIqOnlyMode()) {
+    if (!isAirIqOnlyMode() && !isNonAirIqExternalDisabled()) {
       try {
         const nexusSupplier = await Supplier.findOne({ name: 'Nexus DMC' }).lean();
         const { getAvailableDates } = require('../flights/nexusdmc.service');
@@ -1476,13 +1484,14 @@ export const getFlightCities = async (req: Request, res: Response) => {
         ['DEL', 'BOM', 'BLR', 'MAA', 'CCU', 'HYD', 'GOI', 'IXG', 'ATQ', 'SXR', 'IXB'].forEach(c => availableCodes.add(c));
       }
     } else {
+      const legacyEnabled = !isNonAirIqExternalDisabled();
       const { getAvailableSectors } = require('../flights/nexusdmc.service');
       const [flightDep, flightArr, sfOrigins, sfDestinations, nexusRes, airIqRes] = await Promise.allSettled([
-        Flight.distinct('departureAirportCode'),
-        Flight.distinct('arrivalAirportCode'),
+        legacyEnabled ? Flight.distinct('departureAirportCode') : Promise.resolve([]),
+        legacyEnabled ? Flight.distinct('arrivalAirportCode') : Promise.resolve([]),
         SeriesFare.distinct('origin'),
         SeriesFare.distinct('destination'),
-        getAvailableSectors(),
+        legacyEnabled ? getAvailableSectors() : Promise.resolve(null),
         getAvailableSectorsAirIq(),
       ]);
 
