@@ -43,10 +43,11 @@ router.put('/bulk-connect', protect, authorizeRoles('SUPER_ADMIN', 'SUPPLIER_AGE
 router.delete('/bulk-delete', protect, authorizeRoles('SUPER_ADMIN', 'SUPPLIER_AGENT', 'SUPPLIER_STAFF'), bulkDeleteFares);
 router.post('/auto-sync', protect, authorizeRoles('SUPER_ADMIN', 'SUPPLIER_AGENT', 'SUPPLIER_STAFF'), runAutoSync);
 
-router.get('/summary', protect, getSupplierSummary);
-router.get('/booking-history', protect, getSupplierBookingHistory);
-router.get('/queue', protect, getSeriesFareQueue);
-router.put('/queue/:id/status', protect, updateSeriesFareQueueStatus);
+const supplierOrAdminAuth = authorizeRoles('SUPER_ADMIN', 'SUB_ADMIN', 'SUPPLIER_AGENT', 'SUPPLIER_STAFF');
+router.get('/summary', protect, supplierOrAdminAuth, getSupplierSummary);
+router.get('/booking-history', protect, supplierOrAdminAuth, getSupplierBookingHistory);
+router.get('/queue', protect, supplierOrAdminAuth, getSeriesFareQueue);
+router.put('/queue/:id/status', protect, supplierOrAdminAuth, updateSeriesFareQueueStatus);
 
 router.get('/report/manifest', protect, authorizeRoles('SUPER_ADMIN', 'SUPPLIER_AGENT', 'SUPPLIER_STAFF'), getFDManifest);
 router.get('/report/manifest/:id', protect, authorizeRoles('SUPER_ADMIN', 'SUPPLIER_AGENT', 'SUPPLIER_STAFF'), getFDManifest);

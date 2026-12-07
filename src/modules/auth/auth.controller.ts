@@ -62,7 +62,12 @@ const sendTokenResponse = (user: any, statusCode: number, res: Response) => {
 
 export const registerUser = async (req: Request, res: Response) => {
   try {
-    const { name, email, phone, password, role, department, companyName } = req.body;
+    const { name, email, phone, password, role, companyName } = req.body;
+    const allowedPublicRoles = ['USER', 'B2B_AGENT'];
+    const targetRole = role || 'USER';
+    if (!allowedPublicRoles.includes(targetRole)) {
+      return res.status(403).json({ message: 'Role assignment not allowed during public registration.' });
+    }
 
     let user = await User.findOne({ email });
     
@@ -74,13 +79,13 @@ export const registerUser = async (req: Request, res: Response) => {
       user.name = name;
       user.phone = phone;
       user.password = password; // Will be hashed in pre-save hook
-      user.roles = [role || 'USER'];
-      user.department = role === 'SUB_ADMIN' ? department : null;
-      user.companyName = role === 'B2B_AGENT' ? companyName : null;
-      user.agentStatus = role === 'B2B_AGENT' ? 'PENDING' : undefined;
+      user.roles = [targetRole];
+      user.department = null;
+      user.companyName = targetRole === 'B2B_AGENT' ? companyName : null;
+      user.agentStatus = targetRole === 'B2B_AGENT' ? 'PENDING' : undefined;
     } else {
       let agentStatus: 'PENDING' | 'APPROVED' | 'REJECTED' | 'INCOMPLETE' | undefined = undefined;
-      if (role === 'B2B_AGENT') {
+      if (targetRole === 'B2B_AGENT') {
         agentStatus = 'PENDING';
       }
 
@@ -89,9 +94,9 @@ export const registerUser = async (req: Request, res: Response) => {
         email,
         phone,
         password,
-        roles: [role || 'USER'],
-        department: role === 'SUB_ADMIN' ? department : null,
-        companyName: role === 'B2B_AGENT' ? companyName : null,
+        roles: [targetRole],
+        department: null,
+        companyName: targetRole === 'B2B_AGENT' ? companyName : null,
         agentStatus
       });
     }
@@ -99,7 +104,7 @@ export const registerUser = async (req: Request, res: Response) => {
     const io = getIo();
     if (io) {
       io.to('admin_dashboard').emit('activity', {
-        message: `New ${role === 'B2B_AGENT' ? 'Agent' : 'User'} Registered: ${name}`,
+        message: `New ${targetRole === 'B2B_AGENT' ? 'Agent' : 'User'} Registered: ${name}`,
         type: 'USER',
         timestamp: new Date()
       });
@@ -107,7 +112,7 @@ export const registerUser = async (req: Request, res: Response) => {
 
     if (user) {
       // Auto-dispatch OTP email synchronously before sending response
-      const config = await User.findOne({ role: 'SUPER_ADMIN' }).lean();
+      const config = await User.findOne({ roles: 'SUPER_ADMIN' }).lean();
       const expiryMinutes = config?.otpTime || 10;
       const { plainOtp, hashedOtp } = generateSecureOtp();
       
@@ -224,7 +229,7 @@ export const registerAgent = async (req: Request, res: Response) => {
 
 export const loginUser = async (req: Request, res: Response) => {
   try {
-    const { email, password } = req.body;
+    const { email, password, portal } = req.body;
     const lock = await checkLoginFailureLock(req, email);
     if (lock.locked) {
       res.setHeader('Retry-After', String(lock.retryAfterSeconds));
@@ -239,6 +244,16 @@ export const loginUser = async (req: Request, res: Response) => {
     if (user && (await user.matchPassword(password))) {
       if (!user.isActive) {
         return res.status(401).json({ message: 'Account has been deactivated', status: 'INACTIVE' });
+      }
+
+      if (portal === 'admin' && !user.roles.includes('SUPER_ADMIN') && !user.roles.includes('SUB_ADMIN')) {
+        return res.status(403).json({ message: 'Access denied. This portal is strictly reserved for Administrators.' });
+      }
+      if (portal === 'supplier' && !user.roles.includes('SUPPLIER_AGENT') && !user.roles.includes('SUPPLIER_STAFF')) {
+        return res.status(403).json({ message: 'Access denied. Account is not registered as a Supplier.' });
+      }
+      if (portal === 'b2b' && !user.roles.includes('B2B_AGENT') && !user.roles.includes('SELLER')) {
+        return res.status(403).json({ message: 'Access denied. Account is not registered as a B2B Agent.' });
       }
 
       if (user.roles.includes('USER') && !user.isEmailVerified) {
@@ -270,6 +285,10 @@ export const loginUser = async (req: Request, res: Response) => {
 export const googleAuth = async (req: Request, res: Response) => {
   try {
     const { token, role } = req.body;
+    const allowedPublicRoles = ['USER', 'B2B_AGENT'];
+    if (role && !allowedPublicRoles.includes(role)) {
+      return res.status(403).json({ message: 'Role assignment not allowed via Google login.' });
+    }
 
     if (!token) {
       return res.status(400).json({ message: 'Firebase token is required' });
@@ -367,7 +386,7 @@ export const forgotPassword = async (req: Request, res: Response) => {
       }
     }
 
-    const config = await User.findOne({ role: 'SUPER_ADMIN' }).lean();
+    const config = await User.findOne({ roles: 'SUPER_ADMIN' }).lean();
     const expiryMinutes = config?.otpTime || 10;
     const { plainOtp, hashedOtp } = generateSecureOtp();
 

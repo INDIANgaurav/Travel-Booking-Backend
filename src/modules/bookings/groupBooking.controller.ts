@@ -71,6 +71,10 @@ export const quoteGroupBooking = async (req: AuthRequest, res: Response) => {
     const request = await GroupBooking.findById(id);
     if (!request) return res.status(404).json({ message: 'Request not found' });
 
+    if (request.agentId.toString() !== req.user._id.toString()) {
+      return res.status(403).json({ message: 'Not authorized to modify this group booking' });
+    }
+
     request.adminQuotePrice = quotePrice;
     request.status = 'QUOTED';
     await request.save();
@@ -94,6 +98,12 @@ export const acceptGroupBookingQuote = async (req: AuthRequest, res: Response) =
       await session.abortTransaction();
       session.endSession();
       return res.status(404).json({ message: 'Request not found' });
+    }
+
+    if (request.agentId.toString() !== req.user._id.toString()) {
+      await session.abortTransaction();
+      session.endSession();
+      return res.status(403).json({ message: 'Not authorized to access this group booking' });
     }
 
     if (request.status !== 'QUOTED') {
@@ -150,6 +160,10 @@ export const submitPassengerDetails = async (req: AuthRequest, res: Response) =>
 
     const request = await GroupBooking.findById(id);
     if (!request) return res.status(404).json({ message: 'Request not found' });
+
+    if (request.agentId.toString() !== req.user._id.toString()) {
+      return res.status(403).json({ message: 'Not authorized to modify this group booking' });
+    }
 
     if (request.status !== 'PAID') {
       return res.status(400).json({ message: 'Cannot submit details unless the booking is paid.' });

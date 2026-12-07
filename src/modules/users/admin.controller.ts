@@ -261,10 +261,20 @@ export const updateUser = async (req: Request, res: Response) => {
       return res.status(404).json({ message: 'User not found' });
     }
 
-    if (roles && Array.isArray(roles)) {
-      user.roles = roles;
-    } else if (role) {
-      user.roles = [role];
+    const requestedRoles = roles && Array.isArray(roles) ? roles : (role ? [role] : null);
+    if (requestedRoles) {
+      const wantsSuperAdmin = requestedRoles.includes('SUPER_ADMIN');
+      const isAlreadySuperAdmin = user.roles.includes('SUPER_ADMIN');
+      if (wantsSuperAdmin && !isAlreadySuperAdmin) {
+        const existingSuperAdmin = await User.findOne({ roles: 'SUPER_ADMIN', _id: { $ne: user._id } }).lean();
+        if (existingSuperAdmin) {
+          return res.status(403).json({ message: 'Only one SUPER_ADMIN account is allowed in the system.' });
+        }
+      }
+      if (isAlreadySuperAdmin && !wantsSuperAdmin) {
+        return res.status(403).json({ message: 'Cannot remove SUPER_ADMIN role from the primary admin account.' });
+      }
+      user.roles = requestedRoles;
     }
     user.department = (roles?.includes('SUB_ADMIN') || role === 'SUB_ADMIN') ? (department !== undefined ? department : user.department) : null;
     if (name) user.name = name;
@@ -348,6 +358,10 @@ export const createAgent = async (req: Request, res: Response) => {
     const assignedRoles = roles && Array.isArray(roles) && roles.length > 0 
       ? roles 
       : (role ? [role] : ['B2B_AGENT']);
+
+    if (assignedRoles.includes('SUPER_ADMIN')) {
+      return res.status(403).json({ message: 'Cannot create another SUPER_ADMIN account.' });
+    }
 
     const fullName = name || `${firstName || ''} ${lastName || ''}`.trim() || email.split('@')[0];
 
