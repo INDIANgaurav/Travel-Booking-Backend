@@ -17,6 +17,9 @@ export const protect = async (req: AuthRequest, res: Response, next: NextFunctio
       if (!req.user) {
         return res.status(401).json({ message: 'User not found or has been deleted' });
       }
+      if (req.user.isActive === false) {
+        return res.status(403).json({ message: 'Your account is suspended or deactivated. Please contact support.' });
+      }
       return next();
     } catch (error) {
       return res.status(401).json({ message: 'Not authorized, token failed' });

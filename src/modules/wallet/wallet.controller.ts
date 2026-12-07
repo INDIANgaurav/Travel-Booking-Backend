@@ -298,16 +298,28 @@ export const verifyTopUpPayment = async (req: AuthRequest, res: Response) => {
 export const submitOfflineTopUp = async (req: AuthRequest, res: Response) => {
   try {
     const { amount, paymentMode, referenceNumber, depositedBank, depositedAccountNo, chequeNumber, remarks } = req.body;
+    const numericAmount = Number(amount);
     
-    if (!amount || !paymentMode) {
-      return res.status(400).json({ message: 'Amount and payment mode are required' });
+    if (!Number.isFinite(numericAmount) || numericAmount < 1 || !paymentMode || typeof paymentMode !== 'string') {
+      return res.status(400).json({ message: 'Valid amount (minimum ₹1) and payment mode are required' });
+    }
+
+    const trimmedRef = typeof referenceNumber === 'string' ? referenceNumber.trim() : '';
+    if (trimmedRef) {
+      const duplicate = await OfflineTopUpRequest.findOne({
+        referenceNumber: trimmedRef,
+        status: { $in: ['PENDING', 'APPROVED'] }
+      }).lean();
+      if (duplicate) {
+        return res.status(400).json({ message: 'A top-up request with this reference / UTR number already exists' });
+      }
     }
 
     const request = new OfflineTopUpRequest({
       agentId: req.user._id,
-      amount: Number(amount),
+      amount: numericAmount,
       paymentMode,
-      referenceNumber,
+      referenceNumber: trimmedRef || referenceNumber,
       depositedBank,
       depositedAccountNo,
       chequeNumber,
@@ -464,10 +476,14 @@ export const rejectOfflineTopUp = async (req: AuthRequest, res: Response) => {
 // @route   POST /api/wallet/withdrawal-request
 // @access  Private (B2B Agent)
 export const submitWithdrawalRequest = async (req: AuthRequest, res: Response) => {
+  const numericAmount = Number(req.body.amount);
+  let deductedUserId: any = null;
   try {
-    const numericAmount = Number(req.body.amount);
-    const { bankDetails } = req.body;
-    if (!Number.isFinite(numericAmount) || numericAmount <= 0) return res.status(400).json({ message: 'Invalid amount' });
+    const rawBankDetails = req.body.bankDetails;
+    const bankDetails = typeof rawBankDetails === 'string'
+      ? rawBankDetails.trim()
+      : (rawBankDetails && typeof rawBankDetails === 'object' ? JSON.stringify(rawBankDetails) : '');
+    if (!Number.isFinite(numericAmount) || numericAmount < 1) return res.status(400).json({ message: 'Minimum withdrawal amount is ₹1' });
     if (!bankDetails) return res.status(400).json({ message: 'Bank details required' });
 
     // Atomically deduct balance only if sufficient funds exist
@@ -481,6 +497,7 @@ export const submitWithdrawalRequest = async (req: AuthRequest, res: Response) =
       if (!existing) return res.status(404).json({ message: 'Agent not found' });
       return res.status(400).json({ message: 'Insufficient wallet balance' });
     }
+    deductedUserId = agent._id;
 
     const request = new WithdrawalRequest({
       agentId: req.user._id,
@@ -506,6 +523,12 @@ export const submitWithdrawalRequest = async (req: AuthRequest, res: Response) =
 
     res.status(201).json(request);
   } catch (error: any) {
+    // Rollback deducted balance if saving withdrawal request or transaction fails
+    if (deductedUserId && Number.isFinite(numericAmount) && numericAmount > 0) {
+      await User.findByIdAndUpdate(deductedUserId, { $inc: { walletBalance: numericAmount } }).catch((rollbackErr) => {
+        console.error('[CRITICAL] Failed to rollback withdrawal balance:', rollbackErr);
+      });
+    }
     res.status(500).json({ message: error.message });
   }
 };

@@ -152,9 +152,11 @@ export const validatePromoCode = async (req: AuthRequest, res: Response) => {
   try {
     const { code, module, flightDetails } = req.body;
     
-    if (!code) return res.status(400).json({ message: 'Promo code is required' });
+    if (typeof code !== 'string' || !code.trim()) {
+      return res.status(400).json({ message: 'Valid promo code is required' });
+    }
 
-    const promo = await PromoCode.findOne({ code: code.toUpperCase(), isActive: true });
+    const promo = await PromoCode.findOne({ code: code.trim().toUpperCase(), isActive: true });
     if (!promo) return res.status(404).json({ message: 'Invalid or inactive promo code' });
 
     const now = new Date();
