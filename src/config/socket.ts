@@ -21,9 +21,13 @@ const extractSocketToken = (socket: Socket, payload?: any): string | null => {
 };
 
 export const initSocket = (server: HttpServer) => {
+  const allowedOrigins = process.env.FRONTEND_URL
+    ? process.env.FRONTEND_URL.split(',').map((o) => o.trim()).filter(Boolean)
+    : ['http://localhost:3000', 'http://localhost:5173'];
+
   io = new Server(server, {
     cors: {
-      origin: process.env.FRONTEND_URL || ['http://localhost:3000', 'http://localhost:5173'],
+      origin: allowedOrigins,
       methods: ['GET', 'POST', 'PUT', 'DELETE'],
       credentials: true
     }

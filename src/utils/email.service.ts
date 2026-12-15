@@ -89,8 +89,8 @@ const sendEmail = async (to: string, subject: string, htmlContent: string, sende
 const getBaseTemplate = (title: string, subtitle: string, bodyContent: string, maxWidth: number = 540) => `
   <div style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: ${maxWidth}px; margin: 0 auto; padding: 0; background-color: #ffffff; border-radius: 16px; overflow: hidden; box-shadow: 0 10px 30px rgba(0,0,0,0.05); border: 1px solid #f0f0f0;">
     <div style="background: #1a3673; padding: 30px 20px; text-align: center;">
-      <h1 style="margin: 0; font-size: 32px; font-weight: 800; letter-spacing: 0.5px; display: inline-flex; align-items: center; justify-content: center; gap: 8px;">
-        <span style="color: #ffffff;">Trippe</span><span style="color: #60a5fa;">Chalo</span> <span style="color: #fb923c; font-size: 16px; margin-left: 4px; background: rgba(251, 146, 60, 0.2); padding: 2px 8px; border-radius: 6px; letter-spacing: 1px;">INDIA</span>
+      <h1 style="margin: 0; font-size: 28px; font-weight: 800; letter-spacing: 0.3px; line-height: 1.2;">
+        <span style="color: #ffffff;">Trippe</span><span style="color: #60a5fa;">Chalo</span> <span style="color: #fb923c;">India</span>
       </h1>
       <p style="color: #a3b8e8; margin: 8px 0 0 0; font-size: 14px;">${subtitle}</p>
     </div>
@@ -295,8 +295,10 @@ export const sendBookingConfirmationEmail = async (to: string, name: string, boo
   const baseFare = (amount * 0.6).toFixed(2);
   const taxesAndFees = (amount * 0.4).toFixed(2);
   
-  const ticketLink = booking._id ? `http://localhost:5173/dashboard/ticket/${booking._id}` : '#';
-  const invoiceLink = booking._id ? `http://localhost:5173/dashboard/invoice/${booking._id}` : '#';
+  const primaryFrontend = (process.env.FRONTEND_URL || 'http://localhost:5173').split(',')[0].trim();
+  const frontendUrl = primaryFrontend.replace(/\/+$/, '');
+  const ticketLink = booking._id ? `${frontendUrl}/dashboard/ticket/${booking._id}` : '#';
+  const invoiceLink = booking._id ? `${frontendUrl}/dashboard/invoice/${booking._id}` : '#';
   
   const passengersList = booking.details?.passengers && booking.details.passengers.length > 0 
     ? booking.details.passengers 
@@ -334,7 +336,7 @@ export const sendBookingConfirmationEmail = async (to: string, name: string, boo
       <!-- SECTION 1: E-TICKET DETAILS -->
       <div style="background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; overflow: hidden; margin-bottom: 24px; box-shadow: 0 2px 4px rgba(0,0,0,0.02);">
         <div style="background-color: #1e293b; color: #ffffff; padding: 10px 16px;">
-          <strong style="font-size: 13px; letter-spacing: 0.5px; text-transform: uppercase;">✈ Official E-Ticket Details</strong>
+          <strong style="font-size: 13px; letter-spacing: 0.5px; text-transform: uppercase;">Official E-Ticket Details</strong>
         </div>
         
         <!-- Flight Route Banner -->
@@ -347,7 +349,7 @@ export const sendBookingConfirmationEmail = async (to: string, name: string, boo
                 <p style="font-size: 12px; color: #64748b; margin: 2px 0 0 0;">${travelDateStr}</p>
               </td>
               <td style="width: 20%; text-align: center; vertical-align: middle;">
-                <span style="font-size: 18px; color: #94a3b8;">✈</span>
+                <span style="font-size: 14px; color: #64748b; font-weight: 700;">&rarr;</span>
                 <p style="font-size: 11px; color: #64748b; margin: 2px 0 0 0; font-weight: 600;">Non-Stop</p>
               </td>
               <td style="width: 40%; text-align: right; vertical-align: top;">
