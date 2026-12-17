@@ -1,0 +1,31 @@
+name: Deploy Backend to DigitalOcean VPS
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Deploy and restart PM2 on VPS
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script: |
+            set -e
+            cd /var/www/trippechalo-backend
+            git pull origin main
+            npm install --no-audit --no-fund
+            NODE_OPTIONS="--max-old-space-size=1536" npm run build
+            pm2 restart trippechalo-api
+
+      - name: Verify API health after deploy
+        run: |
+          sleep 5
+          curl -fsS https://api.yatramandi.com/api/health

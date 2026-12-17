@@ -260,10 +260,19 @@ export const deleteProfilePicture = async (req: AuthRequest, res: Response) => {
 // @access  Private
 export const changePassword = async (req: AuthRequest, res: Response) => {
   try {
-    const { oldPassword, newPassword } = req.body;
+    const { oldPassword, currentPassword, newPassword } = req.body;
+    const activeOldPassword = oldPassword || currentPassword;
+
+    if (!activeOldPassword || typeof activeOldPassword !== 'string' || !newPassword || typeof newPassword !== 'string') {
+      return res.status(400).json({ message: 'Current password and new password are required' });
+    }
+    if (newPassword.length < 6) {
+      return res.status(400).json({ message: 'New password must be at least 6 characters' });
+    }
+
     const user = await User.findById(req.user._id);
 
-    if (user && (await user.matchPassword(oldPassword))) {
+    if (user && (await user.matchPassword(activeOldPassword))) {
       user.password = newPassword;
       await user.save();
       res.json({ message: 'Password updated successfully' });

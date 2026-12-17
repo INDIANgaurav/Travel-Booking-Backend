@@ -9,16 +9,27 @@ export const getUsers = async (req: Request, res: Response) => {
   try {
     const filter: any = { roles: { $ne: 'SUPER_ADMIN' } };
     if (req.query.role && req.query.role !== 'SUPER_ADMIN') {
-      const roles = (req.query.role as string).split(',');
+      const roles = (req.query.role as string)
+        .split(',')
+        .map((r) => r.trim())
+        .filter((r) => r && r !== 'SUPER_ADMIN');
       if (roles.length > 1) {
         filter.roles = { $in: roles };
-      } else {
-        filter.roles = req.query.role;
+      } else if (roles.length === 1) {
+        filter.roles = roles[0];
       }
     }
     
     if (req.query.agentStatus) {
-      filter.agentStatus = req.query.agentStatus;
+      const statuses = (req.query.agentStatus as string)
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (statuses.length > 1) {
+        filter.agentStatus = { $in: statuses };
+      } else if (statuses.length === 1) {
+        filter.agentStatus = statuses[0];
+      }
     }
     
     const page = parseInt(req.query.page as string) || 1;
