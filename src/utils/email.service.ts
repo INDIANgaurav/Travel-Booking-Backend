@@ -87,20 +87,22 @@ const sendEmail = async (to: string, subject: string, htmlContent: string, sende
 };
 
 const getBaseTemplate = (title: string, subtitle: string, bodyContent: string, maxWidth: number = 540) => `
-  <div style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: ${maxWidth}px; margin: 0 auto; padding: 0; background-color: #ffffff; border-radius: 16px; overflow: hidden; box-shadow: 0 10px 30px rgba(0,0,0,0.05); border: 1px solid #f0f0f0;">
-    <div style="background: #1a3673; padding: 30px 20px; text-align: center;">
-      <h1 style="margin: 0; font-size: 28px; font-weight: 800; letter-spacing: 0.3px; line-height: 1.2;">
-        <span style="color: #ffffff;">Trippe</span><span style="color: #60a5fa;">Chalo</span> <span style="color: #fb923c;">India</span>
-      </h1>
-      <p style="color: #a3b8e8; margin: 8px 0 0 0; font-size: 14px;">${subtitle}</p>
-    </div>
-    <div style="padding: 30px 25px;">
-      ${bodyContent}
-    </div>
-    <div style="background-color: #f8fafc; padding: 25px 20px; text-align: center; border-top: 1px solid #f1f5f9;">
-      <p style="color: #94a3b8; font-size: 12px; margin: 0 0 5px 0;">This is an automated message. Please do not reply.</p>
-      <p style="color: #64748b; font-size: 12px; font-weight: 600; margin: 15px 0 0 0;">&copy; ${new Date().getFullYear()} TrippeChalo India Private Limited.</p>
-      <p style="color: #94a3b8; font-size: 11px; margin: 5px 0 0 0;">All rights reserved.</p>
+  <div style="background-color: #eef2f7; padding: 32px 16px; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;">
+    <div style="max-width: ${maxWidth}px; margin: 0 auto; padding: 0; background-color: #ffffff; border-radius: 16px; overflow: hidden; box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08); border: 1px solid #e2e8f0;">
+      <div style="background: #1a3673; padding: 30px 20px; text-align: center;">
+        <h1 style="margin: 0; font-size: 28px; font-weight: 800; letter-spacing: 0.3px; line-height: 1.2;">
+          <span style="color: #ffffff;">Trippe</span><span style="color: #60a5fa;">Chalo</span> <span style="color: #fb923c;">India</span>
+        </h1>
+        <p style="color: #a3b8e8; margin: 8px 0 0 0; font-size: 14px;">${subtitle}</p>
+      </div>
+      <div style="padding: 30px 25px;">
+        ${bodyContent}
+      </div>
+      <div style="background-color: #f8fafc; padding: 25px 20px; text-align: center; border-top: 1px solid #e2e8f0;">
+        <p style="color: #94a3b8; font-size: 12px; margin: 0 0 5px 0;">This is an automated message. Please do not reply.</p>
+        <p style="color: #64748b; font-size: 12px; font-weight: 600; margin: 15px 0 0 0;">&copy; ${new Date().getFullYear()} TrippeChalo India Private Limited.</p>
+        <p style="color: #94a3b8; font-size: 11px; margin: 5px 0 0 0;">All rights reserved.</p>
+      </div>
     </div>
   </div>
 `;
@@ -462,8 +464,8 @@ export const sendPasswordChangedEmail = async (to: string, name: string) => {
   const body = `
     <p style="color: #334155; font-size: 16px; margin: 0 0 10px 0; font-weight: 500;">Dear ${name || 'User'},</p>
     <p style="color: #64748b; font-size: 15px; margin: 0 0 20px 0; line-height: 1.5;">Your TrippeChalo India account password was successfully changed on <strong>${timestamp} IST</strong>.</p>
-    <div style="background-color: #ecfdf5; padding: 16px 20px; border-radius: 12px; border: 1px solid #a7f3d0; margin-bottom: 20px;">
-      <p style="margin: 0; font-size: 14px; color: #065f46;"><strong>Security Notice:</strong> If you made this change, no further action is needed. If you did not authorize this change, please reset your password immediately and contact TrippeChalo Support.</p>
+    <div style="background-color: #fef2f2; padding: 16px 20px; border-radius: 12px; border: 1px solid #fecaca; border-left: 4px solid #dc2626; margin-bottom: 20px;">
+      <p style="margin: 0; font-size: 14px; color: #7f1d1d; line-height: 1.5;"><strong style="color: #dc2626;">Security Notice:</strong> If you made this change, no further action is needed. If you did not authorize this change, please reset your password immediately and contact TrippeChalo Support.</p>
     </div>
   `;
   await sendEmail(to, 'Password Changed Successfully - TrippeChalo India', getBaseTemplate('TrippeChalo India', 'Security Alert', body), 'TrippeChalo India Security');
