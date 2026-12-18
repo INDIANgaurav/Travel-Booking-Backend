@@ -345,7 +345,7 @@ export const createFlightBooking = async (req: AuthRequest, res: Response) => {
           }
         }
 
-        if (supplierId && flightCostToSupplier > 0) {
+        if (supplierId && mongoose.Types.ObjectId.isValid(supplierId) && flightCostToSupplier > 0) {
           if (details?.isSeriesFare) {
             const AgentSupplier = require('../users/user.model').default;
             const agentSupplierDoc = await AgentSupplier.findByIdAndUpdate(
@@ -495,7 +495,7 @@ export const createFlightBooking = async (req: AuthRequest, res: Response) => {
             }], { session: refundSession });
             
             // 2. Rollback Supplier/Agent Wallet
-            if (supplierId && flightCostToSupplier > 0) {
+            if (supplierId && mongoose.Types.ObjectId.isValid(supplierId) && flightCostToSupplier > 0) {
               if (details?.isSeriesFare) {
                 const AgentSupplier = require('../users/user.model').default;
                 await AgentSupplier.findByIdAndUpdate(supplierId, { $inc: { walletBalance: -flightCostToSupplier } }, { session: refundSession });
@@ -658,6 +658,13 @@ export const createFlightBooking = async (req: AuthRequest, res: Response) => {
   } catch (error: any) {
     console.error('Error creating flight booking:', error);
 
+    if (req.user?._id && effectiveIdempotencyKey) {
+      await CheckoutAttempt.updateMany(
+        { user: req.user._id, idempotencyKey: effectiveIdempotencyKey, status: 'INITIATED' },
+        { $set: { status: 'FAILED' } }
+      ).catch(() => {});
+    }
+
     // If concurrent wallet conflict or race occurred, check if twin request succeeded
     if (effectiveIdempotencyKey) {
       const raceBooking = await Booking.findOne({ idempotencyKey: effectiveIdempotencyKey, user: req.user._id });
@@ -676,7 +683,7 @@ export const createFlightBooking = async (req: AuthRequest, res: Response) => {
     if (error.code === 11000 && error.keyPattern && error.keyPattern.idempotencyKey) {
        return res.status(409).json({ message: 'Duplicate booking request detected' });
     }
-    res.status(500).json({ message: 'Failed to create flight booking and order' });
+    res.status(500).json({ message: error?.message ? `Failed to create flight booking: ${error.message}` : 'Failed to create flight booking and order' });
   }
 };
 
