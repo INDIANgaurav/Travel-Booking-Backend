@@ -422,22 +422,14 @@ export const sendBookingConfirmationEmail = async (to: string, name: string, boo
         </div>
       </div>
 
-      <!-- Action Buttons Side-by-Side -->
-      <div style="text-align: center; margin: 25px 0 10px 0;">
-        <table style="width: 100%; border-collapse: collapse;">
-          <tr>
-            <td style="padding: 6px; text-align: center;">
-              <a href="${ticketLink}" style="background-color: #1e293b; color: #ffffff; text-decoration: none; padding: 12px 20px; border-radius: 8px; font-weight: bold; font-size: 13px; display: inline-block; min-width: 160px; box-shadow: 0 2px 4px rgba(0,0,0,0.1);">
-                🎫 View / Download E-Ticket
-              </a>
-            </td>
-            <td style="padding: 6px; text-align: center;">
-              <a href="${invoiceLink}" style="background-color: #2563eb; color: #ffffff; text-decoration: none; padding: 12px 20px; border-radius: 8px; font-weight: bold; font-size: 13px; display: inline-block; min-width: 160px; box-shadow: 0 2px 4px rgba(0,0,0,0.1);">
-                🧾 View Tax Invoice
-              </a>
-            </td>
-          </tr>
-        </table>
+      <!-- Action Buttons Stacked Vertically (Mobile-Friendly & Consistent) -->
+      <div style="text-align: center; margin: 24px 0 12px 0;">
+        <a href="${ticketLink}" style="display: block; width: 100%; max-width: 260px; margin: 0 auto 10px auto; box-sizing: border-box; background-color: #1e293b; color: #ffffff; text-decoration: none; padding: 12px 20px; border-radius: 10px; font-weight: 700; font-size: 13px; text-align: center;">
+          View / Download E-Ticket
+        </a>
+        <a href="${invoiceLink}" style="display: block; width: 100%; max-width: 260px; margin: 0 auto; box-sizing: border-box; background-color: #2563eb; color: #ffffff; text-decoration: none; padding: 12px 20px; border-radius: 10px; font-weight: 700; font-size: 13px; text-align: center;">
+          View Tax Invoice
+        </a>
       </div>
       <p style="color: #94a3b8; font-size: 11px; margin-top: 15px; text-align: center;">You can access and print your confirmed E-Ticket or Tax Invoice anytime from your account dashboard.</p>
     </div>
