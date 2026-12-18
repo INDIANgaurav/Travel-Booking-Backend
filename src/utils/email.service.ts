@@ -86,7 +86,10 @@ const sendEmail = async (to: string, subject: string, htmlContent: string, sende
   }
 };
 
-const getBaseTemplate = (title: string, subtitle: string, bodyContent: string, maxWidth: number = 540) => `
+const getBaseTemplate = (title: string, subtitle: string, bodyContent: string, maxWidth: number = 540) => {
+  const appUrl = (process.env.FRONTEND_URL || 'https://www.yatramandi.com').split(',')[0].trim().replace(/\/$/, '');
+  const displayHost = appUrl.replace(/^https?:\/\//, '');
+  return `
   <div style="background-color: #eef2f7; padding: 32px 16px; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;">
     <div style="max-width: ${maxWidth}px; margin: 0 auto; padding: 0; background-color: #ffffff; border-radius: 16px; overflow: hidden; box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08); border: 1px solid #e2e8f0;">
       <div style="background: #1a3673; padding: 30px 20px; text-align: center;">
@@ -97,15 +100,22 @@ const getBaseTemplate = (title: string, subtitle: string, bodyContent: string, m
       </div>
       <div style="padding: 30px 25px;">
         ${bodyContent}
+        <div style="text-align: center; margin-top: 26px; padding-top: 22px; border-top: 1px solid #f1f5f9;">
+          <a href="${appUrl}" target="_blank" rel="noopener noreferrer" style="display: inline-block; background-color: #1a3673; color: #ffffff; padding: 11px 28px; border-radius: 10px; text-decoration: none; font-weight: 700; font-size: 13px; letter-spacing: 0.2px;">Visit ${displayHost} &rarr;</a>
+        </div>
       </div>
-      <div style="background-color: #f8fafc; padding: 25px 20px; text-align: center; border-top: 1px solid #e2e8f0;">
-        <p style="color: #94a3b8; font-size: 12px; margin: 0 0 5px 0;">This is an automated message. Please do not reply.</p>
-        <p style="color: #64748b; font-size: 12px; font-weight: 600; margin: 15px 0 0 0;">&copy; ${new Date().getFullYear()} TrippeChalo India Private Limited.</p>
+      <div style="background-color: #f8fafc; padding: 22px 20px; text-align: center; border-top: 1px solid #e2e8f0;">
+        <p style="color: #94a3b8; font-size: 12px; margin: 0 0 6px 0;">This is an automated message. Please do not reply.</p>
+        <p style="margin: 6px 0 0 0; font-size: 12px;">
+          <a href="${appUrl}" target="_blank" rel="noopener noreferrer" style="color: #2563eb; font-weight: 700; text-decoration: none;">${appUrl}</a>
+        </p>
+        <p style="color: #64748b; font-size: 12px; font-weight: 600; margin: 12px 0 0 0;">&copy; ${new Date().getFullYear()} TrippeChalo India Private Limited.</p>
         <p style="color: #94a3b8; font-size: 11px; margin: 5px 0 0 0;">All rights reserved.</p>
       </div>
     </div>
   </div>
 `;
+};
 
 export const sendOTP = async (to: string, otp: string, expiryMinutes: number) => {
   const body = `
