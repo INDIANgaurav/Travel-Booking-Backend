@@ -263,6 +263,19 @@ export const createFlightBooking = async (req: AuthRequest, res: Response) => {
       }
     }
 
+    // Expire any stale crashed INITIATED attempts (>15s old with no order/booking) before claiming slot
+    await CheckoutAttempt.updateMany(
+      {
+        user: req.user._id,
+        $or: [{ idempotencyKey: effectiveIdempotencyKey }, { checkoutFingerprint }],
+        status: 'INITIATED',
+        razorpayOrderId: null,
+        bookingId: null,
+        createdAt: { $lt: new Date(Date.now() - 15000) }
+      },
+      { $set: { status: 'EXPIRED' } }
+    );
+
     // 3. Atomically Claim the Active Slot using the Partial Unique Index
     let checkoutAttemptDoc: any;
     const fifteenMinutesFromNow = new Date(Date.now() + 15 * 60 * 1000);
