@@ -110,6 +110,13 @@ export const registerUser = async (req: Request, res: Response) => {
       });
     }
 
+    await createAdminNotification(
+      targetRole === 'B2B_AGENT' ? 'New Agent Registration' : 'New User Registration',
+      `${name} (${email}) has registered on the portal.`,
+      targetRole === 'B2B_AGENT' ? 'AGENT_REGISTRATION' : 'SYSTEM',
+      targetRole === 'B2B_AGENT' ? '/admin/pending-users' : '/admin/users'
+    );
+
     if (user) {
       // Auto-dispatch OTP email synchronously before sending response
       const config = await User.findOne({ roles: 'SUPER_ADMIN' }).lean();
@@ -341,6 +348,14 @@ export const googleAuth = async (req: Request, res: Response) => {
           timestamp: new Date()
         });
       }
+
+      const isB2B = role === 'B2B_AGENT';
+      await createAdminNotification(
+        isB2B ? 'New Agent Registration' : 'New User Registration',
+        `${name || 'User'} (${email}) signed up via Google.`,
+        isB2B ? 'AGENT_REGISTRATION' : 'SYSTEM',
+        isB2B ? '/admin/pending-users' : '/admin/users'
+      );
     }
 
     if (!user.isActive) {
