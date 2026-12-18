@@ -12,7 +12,7 @@ export interface IBooking extends Document {
   totalAmount: number;
   date: string;
   isTestBooking?: boolean;
-  bookingMode: 'PERSONAL' | 'MYBIZ';
+  bookingMode: 'PERSONAL' | 'MYBIZ' | 'B2B';
   paymentMethod?: 'RAZORPAY' | 'WALLET';  
   razorpayOrderId?: string;
   razorpayPaymentId?: string;
@@ -91,7 +91,7 @@ const bookingSchema = new Schema<IBooking>(
     checkoutFingerprint: { type: String, sparse: true, index: true },
     passengerFingerprint: { type: String, sparse: true },
     flightFingerprint: { type: String, sparse: true, index: true },
-    bookingMode: { type: String, enum: ['PERSONAL', 'MYBIZ'], default: 'PERSONAL' },
+    bookingMode: { type: String, enum: ['PERSONAL', 'MYBIZ', 'B2B'], default: 'PERSONAL' },
     isTestBooking: { type: Boolean, default: false, index: true },
     paymentMethod: { type: String, enum: ['RAZORPAY', 'WALLET'], default: 'RAZORPAY' },
     totalAmount: { type: Number, required: true },
