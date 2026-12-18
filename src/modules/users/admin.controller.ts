@@ -2,7 +2,7 @@ import { Request, Response } from 'express';
 import User from './user.model';
 import Booking from '../bookings/booking.model';
 import Transaction from '../wallet/wallet.model';
-import { sendAccountApprovedEmail } from '../../utils/email.service';
+import { sendAccountApprovedEmail, sendAccountRejectedEmail } from '../../utils/email.service';
 import multer from 'multer';
 
 export const getUsers = async (req: Request, res: Response) => {
@@ -238,6 +238,12 @@ export const approveAgent = async (req: Request, res: Response) => {
         await sendAccountApprovedEmail(agent.email, agent.name || 'Agent');
       } catch (e) {
         console.error('Failed to send account approval email:', e);
+      }
+    } else if (status === 'REJECTED') {
+      try {
+        await sendAccountRejectedEmail(agent.email, agent.name || 'Agent', req.body?.reason);
+      } catch (e) {
+        console.error('Failed to send account rejection email:', e);
       }
     }
 

@@ -8,7 +8,7 @@ import Razorpay from 'razorpay';
 import crypto from 'crypto';
 import { createAdminNotification } from '../notifications/notification.controller';
 import { WithdrawalRequest } from './withdrawalRequest.model';
-import { sendWalletTopupEmail } from '../../utils/email.service';
+import { sendWalletTopupEmail, sendWalletRequestStatusEmail } from '../../utils/email.service';
 
 // @desc    Get user wallet and transactions (with date & type filter support)
 // @route   GET /api/wallet
@@ -464,6 +464,22 @@ export const rejectOfflineTopUp = async (req: AuthRequest, res: Response) => {
       return res.status(400).json({ message: 'Request already processed' });
     }
 
+    try {
+      const agent = await User.findById(request.agentId).select('email name').lean();
+      if (agent?.email) {
+        await sendWalletRequestStatusEmail(
+          agent.email,
+          agent.name || 'Agent',
+          'Offline Top-Up',
+          'REJECTED',
+          request.amount,
+          `Ref: ${request.referenceNumber || request.chequeNumber || 'N/A'}`
+        );
+      }
+    } catch (e) {
+      console.error('Failed to send offline top-up rejection email:', e);
+    }
+
     res.json({ message: 'Request rejected', request });
   } catch (error: any) {
     res.status(500).json({ message: error.message });
@@ -599,6 +615,24 @@ export const updateWithdrawalRequest = async (req: AuthRequest, res: Response) =
           paymentMethod: 'BANK_TRANSFER'
         });
       }
+    }
+
+    try {
+      const agent = await User.findById(request.agentId).select('email name').lean();
+      if (agent?.email) {
+        await sendWalletRequestStatusEmail(
+          agent.email,
+          agent.name || 'Agent',
+          'Withdrawal',
+          status,
+          request.amount,
+          status === 'REJECTED'
+            ? `Amount refunded to your wallet.${adminRemarks ? ` Remarks: ${adminRemarks}` : ''}`
+            : adminRemarks || 'Processed via Bank Transfer'
+        );
+      }
+    } catch (e) {
+      console.error('Failed to send withdrawal status email:', e);
     }
     
     res.json(request);

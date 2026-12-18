@@ -4,7 +4,7 @@ import crypto from 'crypto';
 import User from '../users/user.model';
 import { getAuth } from 'firebase-admin/auth';
 import { getApps } from 'firebase-admin/app';
-import { sendOTP, sendWelcomeEmail } from '../../utils/email.service';
+import { sendOTP, sendWelcomeEmail, sendPasswordChangedEmail } from '../../utils/email.service';
 import { getIo } from '../../config/socket';
 import { createAdminNotification } from '../notifications/notification.controller';
 import { checkLoginFailureLock, recordLoginFailure, clearLoginFailures } from '../../middleware/authRateLimit.middleware';
@@ -431,6 +431,12 @@ export const resetPassword = async (req: Request, res: Response) => {
     user.otp = undefined;
     user.otpExpiry = undefined;
     await user.save();
+
+    try {
+      await sendPasswordChangedEmail(user.email, user.name || 'User');
+    } catch (e) {
+      console.error('Failed to send password changed email:', e);
+    }
 
     res.status(200).json({ success: true, message: 'Password reset successful' });
   } catch (error: any) {

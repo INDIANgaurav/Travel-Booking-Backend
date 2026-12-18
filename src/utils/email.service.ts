@@ -129,11 +129,12 @@ export const sendWelcomeEmail = async (to: string, name: string) => {
 };
 
 export const sendAccountApprovedEmail = async (to: string, name: string) => {
+  const appBase = (process.env.FRONTEND_URL || 'https://www.yatramandi.com').split(',')[0].trim().replace(/\/$/, '');
   const body = `
     <p style="color: #334155; font-size: 16px; margin: 0 0 10px 0; font-weight: 500;">Dear ${name},</p>
     <p style="color: #64748b; font-size: 15px; margin: 0 0 25px 0; line-height: 1.5;">Great news! Your TrippeChalo India agent account has been <strong>Approved</strong>.</p>
     <p style="color: #64748b; font-size: 15px; margin: 0 0 25px 0; line-height: 1.5;">You can now log in to the portal, add funds to your wallet, and start booking flights at exclusive B2B rates.</p>
-    <a href="https://trippechalo.com/login" style="display: block; width: 200px; margin: 0 auto; background-color: #2563eb; color: #fff; text-align: center; padding: 12px; border-radius: 8px; text-decoration: none; font-weight: bold;">Login Now</a>
+    <a href="${appBase}/?login=true" style="display: block; width: 200px; margin: 0 auto; background-color: #2563eb; color: #fff; text-align: center; padding: 12px; border-radius: 8px; text-decoration: none; font-weight: bold;">Login Now</a>
   `;
   await sendEmail(to, 'Account Approved - TrippeChalo India', getBaseTemplate('TrippeChalo India', 'Account Approved', body));
 };
@@ -454,4 +455,52 @@ export const sendCancellationEmail = async (to: string, name: string, pnr: strin
     `}
   `;
   await sendEmail(to, `Booking Cancelled - PNR: ${pnr}`, getBaseTemplate('TrippeChalo India', 'Booking Cancellation', body), "TrippeChalo India Support");
+};
+
+export const sendPasswordChangedEmail = async (to: string, name: string) => {
+  const timestamp = new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' });
+  const body = `
+    <p style="color: #334155; font-size: 16px; margin: 0 0 10px 0; font-weight: 500;">Dear ${name || 'User'},</p>
+    <p style="color: #64748b; font-size: 15px; margin: 0 0 20px 0; line-height: 1.5;">Your TrippeChalo India account password was successfully changed on <strong>${timestamp} IST</strong>.</p>
+    <div style="background-color: #ecfdf5; padding: 16px 20px; border-radius: 12px; border: 1px solid #a7f3d0; margin-bottom: 20px;">
+      <p style="margin: 0; font-size: 14px; color: #065f46;"><strong>Security Notice:</strong> If you made this change, no further action is needed. If you did not authorize this change, please reset your password immediately and contact TrippeChalo Support.</p>
+    </div>
+  `;
+  await sendEmail(to, 'Password Changed Successfully - TrippeChalo India', getBaseTemplate('TrippeChalo India', 'Security Alert', body), 'TrippeChalo India Security');
+};
+
+export const sendAccountRejectedEmail = async (to: string, name: string, reason?: string) => {
+  const body = `
+    <p style="color: #334155; font-size: 16px; margin: 0 0 10px 0; font-weight: 500;">Dear ${name || 'Applicant'},</p>
+    <p style="color: #64748b; font-size: 15px; margin: 0 0 20px 0; line-height: 1.5;">Thank you for applying for a TrippeChalo India partner account. Unfortunately, your application could not be approved at this time.</p>
+    ${reason ? `<div style="background-color: #fef2f2; padding: 16px 20px; border-radius: 12px; border: 1px solid #fecaca; margin-bottom: 20px;"><p style="margin: 0; font-size: 14px; color: #991b1b;"><strong>Reason:</strong> ${reason}</p></div>` : ''}
+    <p style="color: #64748b; font-size: 14px; margin: 0; line-height: 1.5;">Please reach out to our onboarding team if you would like to submit updated documents.</p>
+  `;
+  await sendEmail(to, 'Application Status Update - TrippeChalo India', getBaseTemplate('TrippeChalo India', 'Application Update', body), 'TrippeChalo India Onboarding');
+};
+
+export const sendWalletRequestStatusEmail = async (
+  to: string,
+  name: string,
+  kind: 'Offline Top-Up' | 'Withdrawal',
+  status: 'APPROVED' | 'REJECTED',
+  amount: number,
+  details?: string
+) => {
+  const isApproved = status === 'APPROVED';
+  const body = `
+    <p style="color: #334155; font-size: 16px; margin: 0 0 10px 0; font-weight: 500;">Dear ${name || 'Partner'},</p>
+    <p style="color: #64748b; font-size: 15px; margin: 0 0 20px 0; line-height: 1.5;">Your <strong>${kind}</strong> request has been <strong>${isApproved ? 'Approved' : 'Rejected'}</strong>.</p>
+    <div style="background-color: ${isApproved ? '#ecfdf5' : '#fef2f2'}; padding: 18px 20px; border-radius: 12px; border: 1px solid ${isApproved ? '#a7f3d0' : '#fecaca'}; margin-bottom: 20px;">
+      <p style="margin: 0 0 8px 0; font-size: 14px; color: #334155;"><strong>Amount:</strong> ₹${amount.toLocaleString('en-IN')}</p>
+      <p style="margin: 0 0 8px 0; font-size: 14px; color: #334155;"><strong>Status:</strong> <span style="color: ${isApproved ? '#059669' : '#dc2626'}; font-weight: bold;">${status}</span></p>
+      ${details ? `<p style="margin: 0; font-size: 13px; color: #475569;"><strong>Details:</strong> ${details}</p>` : ''}
+    </div>
+  `;
+  await sendEmail(
+    to,
+    `${kind} Request ${isApproved ? 'Approved' : 'Rejected'} - TrippeChalo India`,
+    getBaseTemplate('TrippeChalo India', `${kind} Update`, body),
+    'TrippeChalo India Finance'
+  );
 };

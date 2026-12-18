@@ -275,6 +275,11 @@ export const changePassword = async (req: AuthRequest, res: Response) => {
     if (user && (await user.matchPassword(activeOldPassword))) {
       user.password = newPassword;
       await user.save();
+      try {
+        await sendPasswordChangedEmail(user.email, user.name || 'User');
+      } catch (e) {
+        console.error('Failed to send password changed email:', e);
+      }
       res.json({ message: 'Password updated successfully' });
     } else {
       res.status(400).json({ message: 'Invalid old password' });
@@ -284,7 +289,7 @@ export const changePassword = async (req: AuthRequest, res: Response) => {
   }
 };
 
-import { sendOTP } from '../../utils/email.service';
+import { sendOTP, sendPasswordChangedEmail } from '../../utils/email.service';
 
 // Helper to get global configuration from SUPER_ADMIN
 export const getGlobalConfig = async () => {
