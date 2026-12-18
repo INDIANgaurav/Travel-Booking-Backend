@@ -228,6 +228,13 @@ export const createFlightBooking = async (req: AuthRequest, res: Response) => {
           existingActiveAttempt.status = 'EXPIRED';
           await existingActiveAttempt.save();
         }
+      } else if (
+        existingActiveAttempt.paymentMethod !== paymentMethod ||
+        (!existingActiveAttempt.razorpayOrderId && Date.now() - new Date(existingActiveAttempt.createdAt).getTime() > 10000)
+      ) {
+        // User switched payment method (e.g., Razorpay -> Wallet) or previous attempt stalled before creating an order
+        existingActiveAttempt.status = 'EXPIRED';
+        await existingActiveAttempt.save();
       } else {
         // Active attempt is within 15 minutes!
         // If winner thread is still INITIATED (order creation in-flight), poll/wait up to 3s for razorpayOrderId
@@ -243,12 +250,13 @@ export const createFlightBooking = async (req: AuthRequest, res: Response) => {
           }
         }
         console.log(`[ACTIVE ATTEMPT ATOMIC REUSE] Reusing order ${activeOrderId} for key ${effectiveIdempotencyKey}`);
-        const existingBooking = await Booking.findOne({ razorpayOrderId: activeOrderId });
+        const existingBooking = activeOrderId ? await Booking.findOne({ razorpayOrderId: activeOrderId }) : null;
         return res.status(200).json({
           booking: existingBooking,
           orderId: activeOrderId,
           amount: existingActiveAttempt.totalAmount * 100,
           currency: 'INR',
+          keyId: process.env.RAZORPAY_KEY_ID,
           isReusedOrder: true,
           message: 'Reusing active checkout session for this flight'
         });
