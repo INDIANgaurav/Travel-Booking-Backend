@@ -5,6 +5,7 @@ import { AuthRequest } from '../../middleware/auth.middleware';
 import { clearFlightSearchCache } from '../searches/search.controller';
 import { formatAirlineName } from '../../utils/airline.utils';
 import { escapeRegex } from '../../utils/regex.utils';
+import * as XLSX from 'xlsx';
 
 export const createSeriesFare = async (req: AuthRequest, res: Response) => {
   try {
@@ -708,31 +709,114 @@ export const updateSeriesFareQueueStatus = async (req: AuthRequest, res: Respons
 
 export const bulkUploadSeriesFares = async (req: AuthRequest, res: Response) => {
   try {
-    const fares = JSON.parse(req.body.fares || '[]');
-    if (!fares.length) return res.status(400).json({ message: 'No fares provided' });
+    let rawRows: any[] = [];
 
-    const bulkOps = fares.map((fare: any) => {
-      const sfId = fare.sfId || Math.random().toString(36).substr(2, 9);
-      const updateDoc: any = { ...fare };
+    if (req.file?.buffer) {
+      const workbook = XLSX.read(req.file.buffer, { type: 'buffer', cellDates: true });
+      const firstSheetName = workbook.SheetNames[0];
+      if (firstSheetName) {
+        const sheet = workbook.Sheets[firstSheetName];
+        rawRows = XLSX.utils.sheet_to_json(sheet, { defval: '' });
+      }
+    } else if (req.body?.fares) {
+      rawRows = typeof req.body.fares === 'string' ? JSON.parse(req.body.fares) : req.body.fares;
+    }
+
+    if (!Array.isArray(rawRows) || !rawRows.length) {
+      return res.status(400).json({ message: 'No fare rows found in uploaded file' });
+    }
+
+    const errors: string[] = [];
+    const bulkOps: any[] = [];
+
+    rawRows.forEach((row: any, idx: number) => {
+      const getVal = (...keys: string[]) => {
+        for (const k of keys) {
+          if (row[k] !== undefined && row[k] !== null && String(row[k]).trim() !== '') {
+            return row[k];
+          }
+        }
+        return undefined;
+      };
+
+      const airline = String(getVal('Airline', 'airline') || '').trim();
+      const origin = String(getVal('Origin', 'origin') || '').trim().toUpperCase();
+      const destination = String(getVal('Destination', 'destination') || '').trim().toUpperCase();
+      const flightNo = String(getVal('Flight No', 'flightNo', 'flightNumber') || '').trim().toUpperCase();
+      const departureTime = String(getVal('Departure Time', 'departureTime') || '').trim();
+      const arrivalTime = String(getVal('Arrival Time', 'arrivalTime') || '').trim();
+      const rawTravelDate = getVal('Travel Date', 'travelDate');
+      const travelDate = rawTravelDate instanceof Date ? rawTravelDate : (rawTravelDate ? new Date(String(rawTravelDate)) : null);
+      const adtFare = Number(getVal('Adult Fare', 'adtFare') || 0);
+      const chdFare = Number(getVal('Child Fare', 'chdFare') || 0);
+      const infFare = Number(getVal('Infant Fare', 'infFare') || 0);
+      const agentCommission = Number(getVal('Agent Commission', 'agentCommission') || 0);
+      const totalSeats = Number(getVal('Total Seats', 'totalSeats') || 0);
+      const rawAvail = getVal('Available Seats', 'availableSeats');
+      const availableSeats = rawAvail !== undefined ? Number(rawAvail) : totalSeats;
+
+      if (!airline || !origin || !destination || !flightNo || !departureTime || !arrivalTime || !travelDate || isNaN(travelDate.getTime()) || adtFare <= 0 || totalSeats <= 0) {
+        errors.push(`Row ${idx + 2}: Missing/invalid required fields (Airline, Origin, Destination, Flight No, Times, Travel Date, Adult Fare > 0, Total Seats > 0)`);
+        return;
+      }
+
+      const rawSfId = getVal('SF ID', 'sfId');
+      const sfId = rawSfId ? String(rawSfId).trim() : `SF${Date.now().toString().slice(-6)}${idx}${Math.floor(Math.random() * 100)}`;
+      const rawRealtime = getVal('Realtime Book', 'realtimeBook');
+      const realtimeBook = rawRealtime === undefined ? true : (rawRealtime === true || String(rawRealtime).toLowerCase() === 'true' || String(rawRealtime).toLowerCase() === 'yes');
+
+      const updateDoc: any = {
+        sfId,
+        airline: formatAirlineName(airline),
+        airlinePnr: String(getVal('PNR', 'Airline PNR', 'airlinePnr') || '').trim().toUpperCase(),
+        bookingType: String(getVal('Booking Type', 'bookingType') || 'ONE_WAY').trim().toUpperCase(),
+        origin,
+        destination,
+        flightNo,
+        departureTime,
+        arrivalTime,
+        departureTerminal: String(getVal('Departure Terminal', 'departureTerminal') || '').trim(),
+        arrivalTerminal: String(getVal('Arrival Terminal', 'arrivalTerminal') || '').trim(),
+        travelDate,
+        adtFare,
+        chdFare: isNaN(chdFare) ? 0 : chdFare,
+        infFare: isNaN(infFare) ? 0 : infFare,
+        agentCommission: isNaN(agentCommission) ? 0 : agentCommission,
+        totalSeats,
+        availableSeats: isNaN(availableSeats) ? totalSeats : availableSeats,
+        realtimeBook,
+        status: String(getVal('Status', 'status') || 'Active').trim(),
+        isArchived: false,
+        isTestFlight: false,
+      };
+
       if (req.user) {
         updateDoc.supplierId = req.user._id;
         updateDoc.supplierName = req.user.companyName || req.user.name || 'PJ HOLIDAY BOOKERS';
       }
-      return {
+
+      bulkOps.push({
         updateOne: {
           filter: { sfId },
           update: { $set: updateDoc },
           upsert: true
         }
-      };
+      });
     });
 
+    if (!bulkOps.length) {
+      return res.status(400).json({ message: errors[0] || 'No valid fare rows found', errors });
+    }
+
     const result = await SeriesFare.bulkWrite(bulkOps);
+    clearFlightSearchCache();
     res.json({
-      message: 'Bulk upload processed successfully',
+      message: `Bulk upload processed (${result.upsertedCount} added, ${result.modifiedCount} updated${errors.length ? `, ${errors.length} skipped` : ''})`,
       insertedCount: result.upsertedCount,
       modifiedCount: result.modifiedCount,
-      matchedCount: result.matchedCount
+      matchedCount: result.matchedCount,
+      skippedCount: errors.length,
+      errors
     });
   } catch (error: any) {
     res.status(500).json({ message: error.message });
