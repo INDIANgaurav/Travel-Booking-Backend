@@ -25,10 +25,14 @@ export const getUsers = async (req: Request, res: Response) => {
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
-      if (statuses.length > 1) {
-        filter.agentStatus = { $in: statuses };
-      } else if (statuses.length === 1) {
-        filter.agentStatus = statuses[0];
+      const statusCondition = statuses.length > 1 ? { $in: statuses } : statuses[0];
+      if (req.query.includeRoleRequests === 'true') {
+        filter.$or = [
+          { agentStatus: statusCondition },
+          { pendingRoleRequest: { $in: ['B2B_AGENT', 'SUPPLIER_AGENT'] } }
+        ];
+      } else {
+        filter.agentStatus = statusCondition;
       }
     }
     
@@ -218,17 +222,37 @@ export const getAllBookings = async (req: Request, res: Response) => {
 export const approveAgent = async (req: Request, res: Response) => {
   try {
     const agentId = req.params.id;
-    const { status } = req.body; // 'APPROVED' | 'REJECTED'
+    const { status, roles } = req.body; // status: 'APPROVED' | 'REJECTED', optional roles: ('B2B_AGENT' | 'SUPPLIER_AGENT')[]
     const agent = await User.findById(agentId);
 
-    if (!agent || !agent.roles.includes('B2B_AGENT')) {
-      return res.status(404).json({ message: 'Agent not found' });
+    if (!agent || (!agent.roles.includes('B2B_AGENT') && !agent.roles.includes('SUPPLIER_AGENT'))) {
+      return res.status(404).json({ message: 'Agent or Supplier not found' });
+    }
+
+    const validPartnerRoles = Array.isArray(roles)
+      ? roles.filter((r: string) => r === 'B2B_AGENT' || r === 'SUPPLIER_AGENT')
+      : [];
+
+    // Case 1: Already-approved partner requesting dual-role upgrade
+    if (agent.agentStatus === 'APPROVED' && agent.pendingRoleRequest) {
+      if (status === 'APPROVED') {
+        const rolesToGrant = validPartnerRoles.length > 0 ? validPartnerRoles : [agent.pendingRoleRequest];
+        agent.roles = Array.from(new Set([...agent.roles, ...rolesToGrant]));
+      }
+      agent.pendingRoleRequest = null;
+      await agent.save();
+      return res.json({ message: `Role upgrade request ${status.toLowerCase()} successfully`, agent });
     }
 
     if (agent.agentStatus === status) {
-      return res.status(400).json({ message: `Agent is already ${status}` });
+      return res.status(400).json({ message: `Account is already ${status}` });
     }
 
+    if (status === 'APPROVED' && validPartnerRoles.length > 0) {
+      const nonPartnerRoles = agent.roles.filter((r: string) => r !== 'B2B_AGENT' && r !== 'SUPPLIER_AGENT');
+      agent.roles = Array.from(new Set([...nonPartnerRoles, ...validPartnerRoles]));
+    }
+    agent.pendingRoleRequest = null;
     agent.agentStatus = status;
     agent.isApproved = status === 'APPROVED';
     await agent.save();

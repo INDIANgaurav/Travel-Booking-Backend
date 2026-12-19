@@ -2,6 +2,7 @@ import { Response } from 'express';
 import User from './user.model';
 import { AuthRequest } from '../../middleware/auth.middleware';
 import bcrypt from 'bcryptjs';
+import { createAdminNotification } from '../notifications/notification.controller';
 
 // @desc    Get user profile
 // @route   GET /api/users/profile
@@ -529,5 +530,40 @@ export const syncDomainCache = async (req: AuthRequest, res: Response) => {
     }
   } catch (error: any) {
     res.status(500).json({ message: error.message });
+  }
+};
+
+// @desc    Request upgrade to dual role (B2B_AGENT <-> SUPPLIER_AGENT)
+// @route   POST /api/users/request-role-upgrade
+// @access  Private
+export const requestRoleUpgrade = async (req: AuthRequest, res: Response) => {
+  try {
+    const { requestedRole } = req.body;
+    if (requestedRole !== 'B2B_AGENT' && requestedRole !== 'SUPPLIER_AGENT') {
+      return res.status(400).json({ message: 'Invalid requested role' });
+    }
+    const user = await User.findById(req.user._id);
+    if (!user) return res.status(404).json({ message: 'User not found' });
+
+    if (user.roles.includes(requestedRole)) {
+      return res.status(400).json({ message: `You already have ${requestedRole} access` });
+    }
+    if (user.pendingRoleRequest === requestedRole) {
+      return res.status(400).json({ message: 'Role upgrade request is already pending admin approval' });
+    }
+
+    user.pendingRoleRequest = requestedRole;
+    await user.save();
+
+    await createAdminNotification(
+      'Role Upgrade Request',
+      `${user.companyName || user.name} requested ${requestedRole === 'SUPPLIER_AGENT' ? 'Supplier' : 'B2B Agent'} access`,
+      'SYSTEM',
+      '/admin/pending-users'
+    );
+
+    res.json({ message: 'Request submitted for Admin approval', pendingRoleRequest: requestedRole });
+  } catch (error: any) {
+    res.status(500).json({ message: error.message || 'Failed to submit role upgrade request' });
   }
 };

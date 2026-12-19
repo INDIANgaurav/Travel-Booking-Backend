@@ -16,6 +16,7 @@ export interface IUser extends Document {
   employeeSize?: string;
   gstn?: string;
   agentStatus?: 'PENDING' | 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED' | 'INCOMPLETE';
+  pendingRoleRequest?: 'B2B_AGENT' | 'SUPPLIER_AGENT' | null;
   avatar?: string;
   firstName?: string;
   lastName?: string;

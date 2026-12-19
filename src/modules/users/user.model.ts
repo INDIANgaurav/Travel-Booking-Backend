@@ -46,6 +46,11 @@ const userSchema = new Schema<IUser>(
       enum: ['PENDING', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED', 'INCOMPLETE'],
       default: 'INCOMPLETE'
     },
+    pendingRoleRequest: {
+      type: String,
+      enum: ['B2B_AGENT', 'SUPPLIER_AGENT', null],
+      default: null,
+    },
     avatar: {
       type: String,
       default: '',

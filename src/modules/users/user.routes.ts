@@ -13,7 +13,8 @@ import {
   deleteSupplierStaff,
   syncDomainCache,
   uploadProfilePicture,
-  deleteProfilePicture
+  deleteProfilePicture,
+  requestRoleUpgrade
 } from './user.controller';
 import { protect } from '../../middleware/auth.middleware';
 import { authorizeRoles } from '../../middleware/rbac.middleware';
@@ -41,6 +42,7 @@ router.post('/travellers', addSavedTraveller);
 
 // Agent Routes
 router.put('/agent/onboarding', submitAgentOnboarding);
+router.post('/request-role-upgrade', requestRoleUpgrade);
 
 // Supplier Staff Routes (Strictly restricted to Supplier Owners & Super Admins)
 const supplierStaffAuth = authorizeRoles('SUPPLIER_AGENT', 'SUPER_ADMIN');

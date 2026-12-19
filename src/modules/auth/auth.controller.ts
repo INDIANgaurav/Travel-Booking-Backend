@@ -175,6 +175,7 @@ export const registerAgent = async (req: Request, res: Response) => {
       gstn,
       gstImage,
       remarks,
+      portal,
     } = req.body;
 
     const userExists = await User.findOne({ email });
@@ -191,7 +192,7 @@ export const registerAgent = async (req: Request, res: Response) => {
       email,
       phone,
       password: password || 'Agent@123',
-      roles: ['SUPPLIER_AGENT'],
+      roles: [portal === 'supplier' ? 'SUPPLIER_AGENT' : 'B2B_AGENT'],
       companyName,
       officeAddress,
       state,
