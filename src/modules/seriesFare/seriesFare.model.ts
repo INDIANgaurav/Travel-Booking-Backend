@@ -32,6 +32,7 @@ export interface ISeriesFare extends Document {
   agentCommission: number;
   totalSeats: number;
   availableSeats: number;
+  blockedSeats?: number;
   realtimeBook: boolean;
   status: 'Active' | 'Inactive' | 'SoldOut' | 'Expired';
   isArchived: boolean;
@@ -72,6 +73,7 @@ const seriesFareSchema = new Schema<ISeriesFare>(
     agentCommission: { type: Number, required: true, default: 0 },
     totalSeats: { type: Number, required: true, default: 10 },
     availableSeats: { type: Number, required: true, default: 10 },
+    blockedSeats: { type: Number, default: 0, min: 0 },
     realtimeBook: { type: Boolean, default: true },
     status: { type: String, enum: ['Active', 'Inactive', 'SoldOut', 'Expired'], default: 'Active' },
     isArchived: { type: Boolean, default: false },

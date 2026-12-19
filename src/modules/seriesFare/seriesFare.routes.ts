@@ -22,7 +22,8 @@ import {
   runAutoSync,
   getSeriesFareSeats,
   holdSeats,
-  releaseHoldSeats
+  releaseHoldSeats,
+  toggleSeatBlock
 } from './seriesFare.controller';
 import { protect } from '../../middleware/auth.middleware';
 import { authorizeRoles } from '../../middleware/rbac.middleware';
@@ -61,6 +62,7 @@ router.get('/:id/seats', getSeriesFareSeats);
 // Seat Holding logic
 router.post('/:id/hold', protect, holdSeats);
 router.post('/:id/release-hold', protect, releaseHoldSeats);
+router.post('/:id/seat-block', protect, authorizeRoles('SUPER_ADMIN', 'SUPPLIER_AGENT', 'SUPPLIER_STAFF'), toggleSeatBlock);
 
 router.route('/:id')
   .put(protect, authorizeRoles('SUPER_ADMIN', 'SUPPLIER_AGENT', 'SUPPLIER_STAFF'), updateSeriesFare)

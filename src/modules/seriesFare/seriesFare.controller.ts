@@ -1224,3 +1224,61 @@ export const releaseHoldSeats = async (req: AuthRequest, res: Response) => {
     res.status(500).json({ message: error.message });
   }
 };
+
+// @desc    Block or release supplier seats on a SeriesFare (pure inventory, zero wallet deduction)
+// @route   POST /api/series-fare/:id/seat-block
+// @access  Private (Supplier / Admin)
+export const toggleSeatBlock = async (req: AuthRequest, res: Response) => {
+  try {
+    const { id } = req.params;
+    const action = String(req.body?.action || '').toUpperCase();
+    const count = Math.floor(Number(req.body?.count));
+
+    if (!['BLOCK', 'RELEASE'].includes(action)) {
+      return res.status(400).json({ message: 'Invalid action. Use BLOCK or RELEASE.' });
+    }
+    if (!Number.isFinite(count) || count < 1) {
+      return res.status(400).json({ message: 'Seat count must be at least 1.' });
+    }
+
+    let updated: any = null;
+    if (action === 'BLOCK') {
+      updated = await SeriesFare.findOneAndUpdate(
+        { _id: id, availableSeats: { $gte: count } },
+        { $inc: { availableSeats: -count, blockedSeats: count } },
+        { new: true }
+      );
+      if (!updated) {
+        return res.status(400).json({ message: 'Not enough available seats to block.' });
+      }
+      if (updated.availableSeats === 0 && updated.status === 'Active') {
+        updated.status = 'SoldOut';
+        await updated.save();
+      }
+    } else {
+      updated = await SeriesFare.findOneAndUpdate(
+        { _id: id, blockedSeats: { $gte: count } },
+        { $inc: { availableSeats: count, blockedSeats: -count } },
+        { new: true }
+      );
+      if (!updated) {
+        return res.status(400).json({ message: 'Cannot release more seats than currently blocked.' });
+      }
+      if (updated.availableSeats > 0 && updated.status === 'SoldOut') {
+        updated.status = 'Active';
+        await updated.save();
+      }
+    }
+
+    clearFlightSearchCache();
+    return res.json({
+      success: true,
+      fare: updated,
+      message: action === 'BLOCK'
+        ? `Blocked ${count} seat(s). They are now removed from live search.`
+        : `Released ${count} seat(s) back to live inventory.`
+    });
+  } catch (error: any) {
+    return res.status(500).json({ message: error.message || 'Failed to update blocked seats' });
+  }
+};
