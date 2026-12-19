@@ -37,17 +37,49 @@ export const computeCheckoutFingerprint = (userId: string, flightFingerprint: st
   return crypto.createHash('sha256').update(`${userId}:${flightFingerprint}:${passengerFingerprint}`).digest('hex');
 };
 
+const enrichSeriesFareBookings = async (bookings: any[]) => {
+  const sfIds = Array.from(
+    new Set(
+      bookings
+        .filter((b) => (!b.details?.from || !b.details?.to) && typeof b.details?.flight_keys?.[0] === 'string')
+        .map((b) => String(b.details.flight_keys[0]).replace(/^SF_/, ''))
+        .filter((id) => mongoose.Types.ObjectId.isValid(id))
+    )
+  );
+  if (sfIds.length === 0) return bookings;
+  const fares = await SeriesFare.find({ _id: { $in: sfIds } }).select('origin destination airline flightNo').lean();
+  const fareMap = new Map(fares.map((f: any) => [String(f._id), f]));
+  return bookings.map((b) => {
+    const fk = typeof b.details?.flight_keys?.[0] === 'string' ? String(b.details.flight_keys[0]).replace(/^SF_/, '') : '';
+    const sf = fareMap.get(fk);
+    if (!sf) return b;
+    return {
+      ...b,
+      details: {
+        ...b.details,
+        from: b.details?.from || sf.origin,
+        to: b.details?.to || sf.destination,
+        origin: b.details?.origin || sf.origin,
+        destination: b.details?.destination || sf.destination,
+        airline: b.details?.airline || sf.airline,
+        flightNo: b.details?.flightNo || sf.flightNo,
+      },
+    };
+  });
+};
+
 export const getMyBookings = async (req: AuthRequest, res: Response) => {
   try {
     const page = parseInt(req.query.page as string) || 1;
     const limit = parseInt(req.query.limit as string) || 20;
     const skip = (page - 1) * limit;
 
-    const bookings = await Booking.find({ user: req.user._id })
+    const rawBookings = await Booking.find({ user: req.user._id })
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(limit)
       .lean();
+    const bookings = await enrichSeriesFareBookings(rawBookings);
     
     const totalRecords = await Booking.countDocuments({ user: req.user._id });
 
@@ -1177,7 +1209,8 @@ export const getBookingById = async (req: AuthRequest, res: Response) => {
       return res.status(403).json({ message: 'Not authorized to view this booking' });
     }
 
-    res.json(booking);
+    const [enrichedBooking] = await enrichSeriesFareBookings([booking.toObject()]);
+    res.json(enrichedBooking);
   } catch (error: any) {
     res.status(500).json({ message: error.message });
   }

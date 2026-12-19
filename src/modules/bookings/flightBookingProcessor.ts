@@ -162,6 +162,12 @@ export const executeFlightSupplierBooking = async (
                   await seriesFare.save();
               }
               details.pnr = seriesFare.airlinePnr || 'PENDING';
+              details.from = details.from || seriesFare.origin;
+              details.to = details.to || seriesFare.destination;
+              details.origin = details.origin || seriesFare.origin;
+              details.destination = details.destination || seriesFare.destination;
+              details.airline = details.airline || seriesFare.airline;
+              details.flightNo = details.flightNo || seriesFare.flightNo;
               newStatus = 'CONFIRMED';
            }
         } else {
@@ -188,6 +194,12 @@ export const executeFlightSupplierBooking = async (
                await SeriesFare.updateOne({ _id: sfIdClean }, { status: 'SoldOut' });
              }
              details.pnr = updatedSF.airlinePnr || 'PENDING';
+             details.from = details.from || updatedSF.origin;
+             details.to = details.to || updatedSF.destination;
+             details.origin = details.origin || updatedSF.origin;
+             details.destination = details.destination || updatedSF.destination;
+             details.airline = details.airline || updatedSF.airline;
+             details.flightNo = details.flightNo || updatedSF.flightNo;
              newStatus = 'CONFIRMED';
            }
         }
