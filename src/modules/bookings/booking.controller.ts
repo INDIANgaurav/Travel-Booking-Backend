@@ -157,15 +157,50 @@ export const createFlightBooking = async (req: AuthRequest, res: Response) => {
       }
     }
 
-    if (details?.isSeriesFare && (details.seriesFareId || details.series_id)) {
+    const isSeriesFareReq = Boolean(
+      details?.isSeriesFare ||
+      (Array.isArray(details?.flight_keys) && typeof details.flight_keys[0] === 'string' && details.flight_keys[0].startsWith('SF_'))
+    );
+    if (isSeriesFareReq) {
       try {
         const SeriesFare = require('../seriesFare/seriesFare.model').default;
-        const sf = await SeriesFare.findById(details.seriesFareId || details.series_id);
+        const rawKey = Array.isArray(details?.flight_keys) && typeof details.flight_keys[0] === 'string'
+          ? details.flight_keys[0].replace(/^SF_/, '')
+          : '';
+        const candidateId = mongoose.Types.ObjectId.isValid(rawKey)
+          ? rawKey
+          : (mongoose.Types.ObjectId.isValid(details?.seriesFareId) ? details.seriesFareId : (mongoose.Types.ObjectId.isValid(details?.series_id) ? details.series_id : null));
+
+        const sf = candidateId
+          ? await SeriesFare.findById(candidateId).lean()
+          : (details?.seriesFareId ? await SeriesFare.findOne({ sfId: details.seriesFareId }).lean() : null);
+
         if (sf && sf.adtFare) {
-          const paxCount = details.passengers?.length || 1;
-          const expectedMin = (sf.adtFare * paxCount) * 0.7;
-          if (numericAmount < expectedMin) {
-            console.warn(`[SECURITY ALERT] Series Fare tampering attempt for user ${req.user._id}: expected min ₹${expectedMin}, submitted ₹${numericAmount}`);
+          const paxList = Array.isArray(details?.passengers) ? details.passengers : [];
+          let adtCount = paxList.filter((p: any) => !p?.type || String(p.type).toUpperCase() === 'ADULT').length;
+          const chdCount = paxList.filter((p: any) => String(p?.type).toUpperCase() === 'CHILD').length;
+          const infCount = paxList.filter((p: any) => String(p?.type).toUpperCase() === 'INFANT').length;
+          if (adtCount + chdCount + infCount === 0) adtCount = 1;
+
+          const expectedBase =
+            (Number(sf.adtFare) * adtCount) +
+            (Number(sf.chdFare || sf.adtFare) * chdCount) +
+            (Number(sf.infFare || 0) * infCount);
+
+          let promoDiscount = 0;
+          if (promoCode && typeof promoCode === 'string') {
+            const PromoCodeModel = require('../promos/promo.model').default;
+            const promo = await PromoCodeModel.findOne({ code: promoCode.toUpperCase(), isActive: true }).lean();
+            if (promo && (promo.maxUses === 0 || promo.usedCount < promo.maxUses)) {
+              promoDiscount = promo.discountType === 'FLAT'
+                ? Number(promo.discountAmount || 0)
+                : (expectedBase * (Number(promo.discountAmount || 0) / 100));
+            }
+          }
+
+          const minExpectedAmount = Math.max(500, Math.round(expectedBase - promoDiscount));
+          if (numericAmount < minExpectedAmount) {
+            console.warn(`[SECURITY ALERT] Series Fare tampering attempt for user ${req.user._id}: expected min ₹${minExpectedAmount}, submitted ₹${numericAmount}`);
             return res.status(400).json({ message: 'Series fare price verification failed. Please refresh flight results.' });
           }
         }
