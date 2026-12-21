@@ -7,11 +7,48 @@ on:
   workflow_dispatch:
 
 jobs:
-  deploy:
+  ci:
+    name: CI Checks & Build Verification
     runs-on: ubuntu-latest
 
     steps:
-      - name: Deploy and restart PM2 on VPS
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js with npm cache
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Check for committed .env or credential files
+        run: |
+          if git ls-files | grep -qE '(^|/)\.env(\.|$)|firebase-adminsdk.*\.json$'; then
+            echo "::error::Sensitive .env or Firebase credential file is tracked in git!"
+            exit 1
+          fi
+          echo "No .env or credential files tracked in git."
+
+      - name: Install dependencies (clean install)
+        run: npm ci --no-audit --no-fund
+
+      - name: Security & dependency audit (warning only)
+        run: npm audit --audit-level=high || echo "::warning::High severity npm vulnerabilities detected. Review output above."
+
+      - name: Run automated tests (if configured)
+        run: npm test --if-present
+
+      - name: Verify TypeScript production build
+        run: npm run build
+
+  deploy:
+    name: Deploy to DigitalOcean VPS
+    needs: ci
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Deploy and reload PM2 on VPS
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.VPS_HOST }}
@@ -21,9 +58,9 @@ jobs:
             set -e
             cd /var/www/trippechalo-backend
             git pull origin main
-            npm install --no-audit --no-fund
+            npm ci --no-audit --no-fund
             NODE_OPTIONS="--max-old-space-size=1536" npm run build
-            pm2 restart trippechalo-api
+            pm2 reload trippechalo-api || pm2 restart trippechalo-api
 
       - name: Verify API health after deploy
         run: |
