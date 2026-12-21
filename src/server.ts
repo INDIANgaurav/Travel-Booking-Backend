@@ -1,3 +1,4 @@
+process.env.TZ = process.env.TZ || 'Asia/Kolkata';
 import express from 'express';
 import http from 'http';
 import { initSocket } from './config/socket';

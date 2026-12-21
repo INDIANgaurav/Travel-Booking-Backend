@@ -432,7 +432,7 @@ export const getFlightsData = async (queryParams: any, isAgent: boolean = false,
             }
             const dStr = sf.travelDate ? sf.travelDate.toISOString().split('T')[0] : '';
             if (!dStr) return false;
-            const depDateObj = new Date(`${dStr}T${sf.departureTime}:00`);
+            const depDateObj = new Date(`${dStr}T${sf.departureTime}:00+05:30`);
             if (isNaN(depDateObj.getTime())) return false;
 
             if (!isTestMode) {

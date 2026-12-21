@@ -135,7 +135,7 @@ export const executeFlightSupplierBooking = async (
         const bookingNow = new Date();
         if (seriesFareCheck && !seriesFareCheck.isTestFlight && seriesFareCheck.travelDate && seriesFareCheck.departureTime) {
           const flightDateStr = seriesFareCheck.travelDate.toISOString().split('T')[0];
-          const depDateTime = new Date(`${flightDateStr}T${seriesFareCheck.departureTime}:00`);
+          const depDateTime = new Date(`${flightDateStr}T${seriesFareCheck.departureTime}:00+05:30`);
           if (!isNaN(depDateTime.getTime()) && bookingNow >= depDateTime) {
             apiBookingFailed = true;
             details.api_error = 'Flight has already departed. Booking cannot be confirmed.';
