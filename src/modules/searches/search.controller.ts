@@ -1,4 +1,5 @@
 import { Response } from 'express';
+import { recordServerFlightQuotes } from '../../utils/fareQuoteCache';
 import { AuthRequest } from '../../middleware/auth.middleware';
 import RecentSearch from './search.model';
 import Flight from '../inventory/flight.model';
@@ -1130,6 +1131,7 @@ export const searchFlights = async (req: AuthRequest, res: Response) => {
       searchPromise = getFlightsData(req.query, isAgent, agentId)
         .then((flights) => {
           if (flights && flights.length > 0) {
+            recordServerFlightQuotes(flights);
             flightSearchCache.set(cacheKey, { data: flights, timestamp: Date.now() });
           }
           return flights;

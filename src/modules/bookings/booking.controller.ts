@@ -16,6 +16,7 @@ import { sendBookingConfirmationEmail, sendCancellationEmail } from '../../utils
 import { getIo } from '../../config/socket';
 import { executeFlightSupplierBooking } from './flightBookingProcessor';
 import { generateSecureBookingId } from '../../utils/bookingId.generator';
+import { getServerFlightQuote } from '../../utils/fareQuoteCache';
 
 export const computePassengerFingerprint = (passengers: any[]): string => {
   if (!Array.isArray(passengers) || passengers.length === 0) return 'NO_PAX';
@@ -206,6 +207,46 @@ export const createFlightBooking = async (req: AuthRequest, res: Response) => {
         }
       } catch (sfErr) {
         console.warn('Series fare price check note:', sfErr);
+      }
+    } else {
+      // Server-side fare verification for AirIQ, GAPI, Nexus, and DB Flights
+      try {
+        const serverQuote = getServerFlightQuote([
+          Array.isArray(details?.flight_keys) ? details.flight_keys[0] : undefined,
+          details?.airIq_ticket_id,
+          details?.resultSessionId,
+          details?.nexus_query,
+        ]);
+
+        let expectedQuotePrice = serverQuote ? serverQuote.price : 0;
+        if (!expectedQuotePrice && Array.isArray(details?.flight_keys) && mongoose.Types.ObjectId.isValid(details.flight_keys[0])) {
+          const FlightModel = require('../inventory/flight.model').default;
+          const dbFlight = await FlightModel.findById(details.flight_keys[0]).lean();
+          if (dbFlight?.price) {
+            const paxCount = Math.max(1, Array.isArray(details?.passengers) ? details.passengers.length : 1);
+            expectedQuotePrice = Number(dbFlight.price) * paxCount;
+          }
+        }
+
+        if (expectedQuotePrice > 0) {
+          let promoDiscount = 0;
+          if (promoCode && typeof promoCode === 'string') {
+            const PromoCodeModel = require('../promos/promo.model').default;
+            const promo = await PromoCodeModel.findOne({ code: promoCode.toUpperCase(), isActive: true }).lean();
+            if (promo && (promo.maxUses === 0 || promo.usedCount < promo.maxUses)) {
+              promoDiscount = promo.discountType === 'FLAT'
+                ? Number(promo.discountAmount || 0)
+                : (expectedQuotePrice * (Number(promo.discountAmount || 0) / 100));
+            }
+          }
+          const minExpectedAmount = Math.max(500, Math.round(expectedQuotePrice - promoDiscount));
+          if (numericAmount < minExpectedAmount) {
+            console.warn(`[SECURITY ALERT] Supplier fare tampering attempt for user ${req.user._id}: expected min ₹${minExpectedAmount}, submitted ₹${numericAmount}`);
+            return res.status(400).json({ message: 'Flight fare verification failed. Price has changed or is invalid. Please search again.' });
+          }
+        }
+      } catch (quoteErr) {
+        console.warn('Supplier fare verification note:', quoteErr);
       }
     }
 
@@ -1111,7 +1152,7 @@ export const verifyPayment = async (req: AuthRequest, res: Response) => {
         originalAmount: booking.totalAmount,
         deductionAmount: 0,
         refundAmount: booking.totalAmount,
-        status: booking.refundStatus === 'COMPLETED' ? 'COMPLETED' : 'PROCESSING',
+        status: booking.refundStatus === 'COMPLETED' ? 'COMPLETED' : (booking.refundStatus === 'FAILED' ? 'FAILED' : 'PROCESSING'),
         reason: 'Duplicate payment auto-refund',
         razorpayRefundId: booking.refundId
       }]);
@@ -1168,6 +1209,12 @@ export const verifyPayment = async (req: AuthRequest, res: Response) => {
       } catch (refundError) {
         console.error("Auto refund failed after API error:", refundError);
         booking.refundStatus = 'FAILED';
+        await createAdminNotification(
+          'Auto-Refund Failed',
+          `Razorpay auto-refund failed for booking ${booking.bookingId} (₹${booking.totalAmount}). Manual intervention or retry required.`,
+          'REFUND_PENDING',
+          '/admin/treasury/queue'
+        );
       }
       await booking.save();
 
@@ -1195,7 +1242,7 @@ export const verifyPayment = async (req: AuthRequest, res: Response) => {
         originalAmount: booking.totalAmount,
         deductionAmount: 0,
         refundAmount: booking.totalAmount,
-        status: booking.refundStatus === 'COMPLETED' ? 'COMPLETED' : 'PROCESSING',
+        status: booking.refundStatus === 'COMPLETED' ? 'COMPLETED' : (booking.refundStatus === 'FAILED' ? 'FAILED' : 'PROCESSING'),
         reason: 'Flight Booking API Failed - Auto Refunded',
         razorpayRefundId: booking.refundId
       }]);

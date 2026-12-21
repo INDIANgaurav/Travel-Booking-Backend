@@ -9,6 +9,7 @@ import User from '../users/user.model';
 import Transaction from '../wallet/wallet.model';
 import TopUpOrder from '../wallet/topUpOrder.model';
 import { executeFlightSupplierBooking } from '../bookings/flightBookingProcessor';
+import { createAdminNotification } from '../notifications/notification.controller';
 import { sendBookingConfirmationEmail } from '../../utils/email.service';
 
 /**
@@ -235,6 +236,12 @@ export const handleRazorpayWebhook = async (req: Request, res: Response) => {
               } catch (rfErr) {
                 console.error('[WEBHOOK] Duplicate payment refund error:', rfErr);
                 booking.refundStatus = 'FAILED';
+                await createAdminNotification(
+                  'Webhook Duplicate Refund Failed',
+                  `Razorpay duplicate auto-refund failed for booking ${booking.bookingId} (₹${booking.totalAmount}).`,
+                  'REFUND_PENDING',
+                  '/admin/treasury/queue'
+                );
               }
 
               await booking.save();
@@ -255,7 +262,7 @@ export const handleRazorpayWebhook = async (req: Request, res: Response) => {
                 originalAmount: booking.totalAmount,
                 deductionAmount: 0,
                 refundAmount: booking.totalAmount,
-                status: booking.refundStatus === 'COMPLETED' ? 'COMPLETED' : 'PROCESSING',
+                status: booking.refundStatus === 'COMPLETED' ? 'COMPLETED' : (booking.refundStatus === 'FAILED' ? 'FAILED' : 'PROCESSING'),
                 reason: 'Duplicate payment auto-refund (webhook)',
                 razorpayRefundId: booking.refundId
               }]);
@@ -274,6 +281,7 @@ export const handleRazorpayWebhook = async (req: Request, res: Response) => {
               booking.status = 'CANCELLED';
               booking.cancellationReason = 'Flight Booking API Failed - Auto Refunded';
               booking.refundAmount = booking.totalAmount;
+              booking.refundStatus = 'PROCESSING';
               try {
                 const Razorpay = require('razorpay');
                 const razorpay = new Razorpay({
@@ -281,16 +289,35 @@ export const handleRazorpayWebhook = async (req: Request, res: Response) => {
                   key_secret: process.env.RAZORPAY_KEY_SECRET || ''
                 });
                 if (paymentId) {
-                  await razorpay.payments.refund(paymentId, {
+                  const refundRes: any = await razorpay.payments.refund(paymentId, {
                     amount: booking.totalAmount * 100,
                     speed: 'normal'
                   });
-                  booking.refundStatus = 'COMPLETED';
+                  booking.refundId = refundRes?.id;
+                  if (refundRes?.status === 'processed') {
+                    booking.refundStatus = 'COMPLETED';
+                  }
                 }
               } catch (rfErr) {
                 console.error('[WEBHOOK] Auto-refund failed for booking:', booking.bookingId, rfErr);
                 booking.refundStatus = 'FAILED';
+                await createAdminNotification(
+                  'Webhook Auto-Refund Failed',
+                  `Razorpay auto-refund failed for booking ${booking.bookingId} (₹${booking.totalAmount}).`,
+                  'REFUND_PENDING',
+                  '/admin/treasury/queue'
+                );
               }
+              await Refund.create([{
+                bookingId: booking._id,
+                userId: booking.user,
+                originalAmount: booking.totalAmount,
+                deductionAmount: 0,
+                refundAmount: booking.totalAmount,
+                status: booking.refundStatus === 'COMPLETED' ? 'COMPLETED' : (booking.refundStatus === 'FAILED' ? 'FAILED' : 'PROCESSING'),
+                reason: 'Flight Booking API Failed - Auto Refunded (webhook)',
+                razorpayRefundId: booking.refundId
+              }]);
             } else {
               booking.status = 'CONFIRMED';
               try {

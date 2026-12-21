@@ -3,7 +3,9 @@ import SeriesFare from './modules/seriesFare/seriesFare.model';
 import Booking from './modules/bookings/booking.model';
 import User from './modules/users/user.model';
 import CronLock from './modules/system/cronLock.model';
+import Refund from './modules/bookings/refund.model';
 import { sendBookingConfirmationEmail } from './utils/email.service';
+import { createAdminNotification } from './modules/notifications/notification.controller';
 
 export const startCronJobs = () => {
   // 1. SeatHold Cleanup (Runs every 1 minute)
@@ -83,6 +85,12 @@ export const startCronJobs = () => {
               booking.markModified('details');
               await booking.save();
               console.warn(`[RECONCILIATION ESCALATION] Booking ${booking.bookingId} reached 10 attempts without supplier confirmation. Flagged for manual support.`);
+              await createAdminNotification(
+                'Booking Needs Manual Review',
+                `Booking ${booking.bookingId} reached 10 reconciliation attempts without supplier confirmation.`,
+                'SYSTEM',
+                '/admin/bookings'
+              );
             }
             continue;
           }
@@ -207,6 +215,58 @@ export const startCronJobs = () => {
         staleBooking.status = 'FAILED';
         staleBooking.cancellationReason = 'Payment session timed out without customer completion';
         await staleBooking.save();
+      }
+
+      // C. Retry Failed Razorpay Refunds (max 5 attempts)
+      const failedRefundBookings = await Booking.find({
+        refundStatus: 'FAILED',
+        razorpayPaymentId: { $exists: true, $ne: '' },
+        createdAt: { $gt: oneDayAgo }
+      }).limit(5);
+
+      if (failedRefundBookings.length > 0 && process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET) {
+        const Razorpay = require('razorpay');
+        const razorpay = new Razorpay({
+          key_id: process.env.RAZORPAY_KEY_ID,
+          key_secret: process.env.RAZORPAY_KEY_SECRET,
+        });
+
+        for (const booking of failedRefundBookings) {
+          const details: any = booking.details || {};
+          const refundAttempts = Number(details.refundRetryAttempts || 0);
+          if (refundAttempts >= 5) continue;
+
+          (booking.details as any).refundRetryAttempts = refundAttempts + 1;
+          booking.markModified('details');
+
+          try {
+            const refundAmt = Math.round((booking.refundAmount || booking.totalAmount) * 100);
+            const refundRes: any = await razorpay.payments.refund(booking.razorpayPaymentId, {
+              amount: refundAmt,
+              speed: 'normal',
+            });
+            booking.refundId = refundRes?.id;
+            booking.refundStatus = refundRes?.status === 'processed' ? 'COMPLETED' : 'PROCESSING';
+            await booking.save();
+
+            await Refund.updateMany(
+              { bookingId: booking._id, status: 'FAILED' },
+              { $set: { status: booking.refundStatus, razorpayRefundId: booking.refundId } }
+            );
+            console.log(`[REFUND RETRY] Successfully retried refund for booking ${booking.bookingId} -> ${booking.refundStatus}`);
+          } catch (retryErr: any) {
+            await booking.save();
+            console.warn(`[REFUND RETRY] Attempt ${refundAttempts + 1}/5 failed for ${booking.bookingId}:`, retryErr?.message);
+            if (refundAttempts + 1 >= 5) {
+              await createAdminNotification(
+                'Refund Retry Exhausted',
+                `Razorpay refund failed after 5 attempts for booking ${booking.bookingId} (₹${booking.refundAmount || booking.totalAmount}).`,
+                'REFUND_PENDING',
+                '/admin/treasury/queue'
+              );
+            }
+          }
+        }
       }
 
     } catch (reconErr) {
