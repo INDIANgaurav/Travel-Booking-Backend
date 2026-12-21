@@ -3,19 +3,20 @@ import User from '../users/user.model';
 
 const defaultSuppliers = [
   {
-    name: 'Nexus DMC',
+    name: 'Air Iq',
     type: 'API',
-    balance: 50000,
-    creditLimit: 10000,
-    commission: { percentage: 5, fixedAmount: 200 },
+    balance: 0,
+    creditLimit: 0,
+    commission: { percentage: 0, fixedAmount: 0 },
     isActive: true
   }
 ];
 
 export const seedSuppliers = async () => {
   try {
-    // Cleanup old hardcoded Series Fare
+    // Cleanup old hardcoded Series Fare and Nexus DMC
     await Supplier.deleteOne({ name: 'Series Fare' });
+    await Supplier.deleteOne({ name: 'Nexus DMC' });
 
     for (const supplier of defaultSuppliers) {
       const existing = await Supplier.findOne({ name: supplier.name });
