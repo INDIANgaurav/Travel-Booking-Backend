@@ -642,11 +642,13 @@ export const createFlightBooking = async (req: AuthRequest, res: Response) => {
         });
       }
 
-      // Send confirmation email asynchronously without blocking booking response
+      // Send confirmation email asynchronously to contact email (fallback to logged-in user email)
       setImmediate(async () => {
         try {
+          const contactEmail = (newBooking.details as any)?.contactDetails?.email;
+          const targetEmail = (typeof contactEmail === 'string' && contactEmail.includes('@')) ? contactEmail.trim() : req.user.email;
           await sendBookingConfirmationEmail(
-            req.user.email,
+            targetEmail,
             req.user.name || 'Agent',
             newBooking
           );
@@ -1210,11 +1212,13 @@ export const verifyPayment = async (req: AuthRequest, res: Response) => {
         );
       }
 
-      // Send confirmation email asynchronously without blocking verification response
+      // Send confirmation email asynchronously to contact email (fallback to logged-in user email)
       setImmediate(async () => {
         try {
+          const contactEmail = (booking.details as any)?.contactDetails?.email;
+          const targetEmail = (typeof contactEmail === 'string' && contactEmail.includes('@')) ? contactEmail.trim() : req.user.email;
           await sendBookingConfirmationEmail(
-            req.user.email,
+            targetEmail,
             req.user.name || 'Agent',
             booking
           );

@@ -295,8 +295,10 @@ export const handleRazorpayWebhook = async (req: Request, res: Response) => {
               booking.status = 'CONFIRMED';
               try {
                 const user = await User.findById(booking.user);
-                if (user?.email) {
-                  await sendBookingConfirmationEmail(user.email, user.name || 'Customer', booking);
+                const contactEmail = (booking.details as any)?.contactDetails?.email;
+                const targetEmail = (typeof contactEmail === 'string' && contactEmail.includes('@')) ? contactEmail.trim() : user?.email;
+                if (targetEmail) {
+                  await sendBookingConfirmationEmail(targetEmail, user?.name || 'Customer', booking);
                 }
               } catch (emErr) {
                 console.error('[WEBHOOK] Failed to send confirmation email:', emErr);

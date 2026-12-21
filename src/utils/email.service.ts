@@ -293,8 +293,9 @@ export const sendBookingConfirmationEmail = async (to: string, name: string, boo
   const origin = booking.details?.from || 'Origin';
   const destination = booking.details?.to || 'Destination';
   
-  const depTime = booking.details?.departureTime 
-    ? new Date(booking.details.departureTime).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false }) 
+  const rawDep = booking.details?.departureTime || booking.date;
+  const depTime = rawDep
+    ? new Date(rawDep).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false }) 
     : '12:00';
   const arrTime = booking.details?.arrivalTime 
     ? new Date(booking.details.arrivalTime).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false }) 
@@ -318,11 +319,20 @@ export const sendBookingConfirmationEmail = async (to: string, name: string, boo
     : [{ name: name || 'Passenger', type: 'Adult' }];
 
   const passengersRows = passengersList.map((pax: any, idx: number) => `
-    <tr style="border-bottom: 1px solid #f1f5f9;">
-      <td style="padding: 10px 8px; font-size: 13px; color: #1e293b; font-weight: 600;">${pax.name || (pax.firstName ? pax.firstName + ' ' + (pax.lastName || '') : 'Passenger ' + (idx + 1))}</td>
-      <td style="padding: 10px 8px; font-size: 12px; color: #64748b;">${pax.type || 'Adult'}</td>
-      <td style="padding: 10px 8px; font-size: 12px; color: #64748b; text-align: center;">${booking.details?.seats?.[idx] || pax.seat || 'Assigned at Check-in'}</td>
-      <td style="padding: 10px 8px; font-size: 12px; color: #16a34a; font-weight: bold; text-align: right;">Confirmed</td>
+    <tr>
+      <td style="padding: 10px 0; border-bottom: 1px solid #f1f5f9;">
+        <table style="width: 100%; border-collapse: collapse;">
+          <tr>
+            <td style="vertical-align: middle; padding-right: 8px;">
+              <div style="font-size: 14px; color: #1e293b; font-weight: 700; line-height: 1.3;">${pax.name || (pax.firstName ? pax.firstName + ' ' + (pax.lastName || '') : 'Passenger ' + (idx + 1))}</div>
+              <div style="font-size: 12px; color: #64748b; margin-top: 2px;">${(pax.type || 'Adult').toUpperCase()} &bull; Seat: ${booking.details?.seats?.[idx] || pax.seat || 'Check-in'}</div>
+            </td>
+            <td style="text-align: right; vertical-align: middle; white-space: nowrap; width: 1%;">
+              <span style="display: inline-block; background-color: #dcfce7; color: #15803d; font-size: 11px; font-weight: 700; padding: 4px 10px; border-radius: 999px;">Confirmed</span>
+            </td>
+          </tr>
+        </table>
+      </td>
     </tr>
   `).join('');
 
@@ -377,17 +387,10 @@ export const sendBookingConfirmationEmail = async (to: string, name: string, boo
           </div>
         </div>
 
-        <!-- Passengers Table -->
+        <!-- Passengers List (Responsive 2-column layout for Mobile & Desktop) -->
         <div style="padding: 12px 16px;">
+          <div style="font-size: 11px; text-transform: uppercase; color: #64748b; font-weight: 700; letter-spacing: 0.5px; padding-bottom: 8px; border-bottom: 2px solid #e2e8f0;">Passengers (${passengersList.length})</div>
           <table style="width: 100%; border-collapse: collapse;">
-            <thead>
-              <tr style="border-bottom: 2px solid #e2e8f0; font-size: 11px; text-transform: uppercase; color: #64748b;">
-                <th style="text-align: left; padding: 6px 8px;">Passenger</th>
-                <th style="text-align: left; padding: 6px 8px;">Type</th>
-                <th style="text-align: center; padding: 6px 8px;">Seat</th>
-                <th style="text-align: right; padding: 6px 8px;">Status</th>
-              </tr>
-            </thead>
             <tbody>
               ${passengersRows}
             </tbody>
