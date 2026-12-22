@@ -121,7 +121,11 @@ app.use(mongoSanitize); // Custom middleware to prevent NoSQL Injection
 
 const allowedOrigins = process.env.FRONTEND_URL
   ? process.env.FRONTEND_URL.split(',').map((o) => o.trim()).filter(Boolean)
-  : ['http://localhost:3000', 'http://localhost:5173'];
+  : ['http://localhost:3000', 'http://localhost:5173', 'http://localhost:8081'];
+
+if (!allowedOrigins.includes('http://localhost:8081')) {
+  allowedOrigins.push('http://localhost:8081');
+}
 
 app.use(cors({
   origin: allowedOrigins,
