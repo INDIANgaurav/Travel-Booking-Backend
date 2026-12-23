@@ -3,6 +3,8 @@ import SeriesFare from './seriesFare.model';
 import SeatHold from './seatHold.model';
 import { AuthRequest } from '../../middleware/auth.middleware';
 import { clearFlightSearchCache } from '../searches/search.controller';
+import { clearB2BFlightSearchCache } from '../b2bApi/b2bApi.controller';
+import { notifyB2BPartnersOfFlightChange } from '../b2bApi/b2bPartnerNotifier';
 import { formatAirlineName } from '../../utils/airline.utils';
 import { escapeRegex } from '../../utils/regex.utils';
 import * as XLSX from 'xlsx';
@@ -297,12 +299,54 @@ export const updateSeriesFare = async (req: AuthRequest, res: Response) => {
       }
     }
 
+    const existingFare = await SeriesFare.findById(id).lean();
     const seriesFare = await SeriesFare.findByIdAndUpdate(id, updateData, { new: true });
     if (!seriesFare) {
       return res.status(404).json({ message: 'Series fare record not found' });
     }
 
     clearFlightSearchCache();
+    clearB2BFlightSearchCache();
+
+    if (existingFare) {
+      const oldDate = existingFare.travelDate ? new Date(existingFare.travelDate).toISOString().split('T')[0] : '';
+      const newDate = seriesFare.travelDate ? new Date(seriesFare.travelDate).toISOString().split('T')[0] : '';
+      const newStatusStr = String(seriesFare.status || '');
+      const isCancelled =
+        existingFare.status !== seriesFare.status &&
+        (newStatusStr === 'Cancelled' || newStatusStr === 'Inactive');
+      const isRescheduled =
+        oldDate !== newDate ||
+        existingFare.departureTime !== seriesFare.departureTime ||
+        existingFare.arrivalTime !== seriesFare.arrivalTime ||
+        existingFare.flightNo !== seriesFare.flightNo;
+
+      if (isCancelled || isRescheduled) {
+        notifyB2BPartnersOfFlightChange({
+          seriesFareId: seriesFare._id,
+          sfId: seriesFare.sfId,
+          origin: seriesFare.origin,
+          destination: seriesFare.destination,
+          airline: seriesFare.airline,
+          eventType: isCancelled ? 'FLIGHT_CANCELLED' : 'FLIGHT_RESCHEDULED',
+          oldSchedule: {
+            travelDate: oldDate,
+            departureTime: existingFare.departureTime,
+            arrivalTime: existingFare.arrivalTime,
+            flightNo: existingFare.flightNo,
+            status: existingFare.status,
+          },
+          newSchedule: {
+            travelDate: newDate,
+            departureTime: seriesFare.departureTime,
+            arrivalTime: seriesFare.arrivalTime,
+            flightNo: seriesFare.flightNo,
+            status: seriesFare.status,
+          },
+        }).catch(() => {});
+      }
+    }
+
     res.json(seriesFare);
   } catch (error: any) {
     res.status(500).json({ message: error.message });
@@ -312,8 +356,36 @@ export const updateSeriesFare = async (req: AuthRequest, res: Response) => {
 export const deleteSeriesFare = async (req: AuthRequest, res: Response) => {
   try {
     const { id } = req.params;
-    await SeriesFare.findByIdAndDelete(id);
+    const existingFare = await SeriesFare.findByIdAndDelete(id).lean();
     clearFlightSearchCache();
+    clearB2BFlightSearchCache();
+
+    if (existingFare) {
+      const oldDate = existingFare.travelDate ? new Date(existingFare.travelDate).toISOString().split('T')[0] : '';
+      notifyB2BPartnersOfFlightChange({
+        seriesFareId: existingFare._id,
+        sfId: existingFare.sfId,
+        origin: existingFare.origin,
+        destination: existingFare.destination,
+        airline: existingFare.airline,
+        eventType: 'FLIGHT_CANCELLED',
+        oldSchedule: {
+          travelDate: oldDate,
+          departureTime: existingFare.departureTime,
+          arrivalTime: existingFare.arrivalTime,
+          flightNo: existingFare.flightNo,
+          status: existingFare.status,
+        },
+        newSchedule: {
+          travelDate: oldDate,
+          departureTime: existingFare.departureTime,
+          arrivalTime: existingFare.arrivalTime,
+          flightNo: existingFare.flightNo,
+          status: 'Deleted',
+        },
+      }).catch(() => {});
+    }
+
     res.json({ message: 'Series fare deleted successfully' });
   } catch (error: any) {
     res.status(500).json({ message: error.message });
@@ -1001,8 +1073,40 @@ export const bulkUpdateStatus = async (req: AuthRequest, res: Response) => {
     if (req.user && !req.user.roles?.includes('SUPER_ADMIN')) {
       query.supplierId = req.user.roles?.includes('SUPPLIER_STAFF') ? req.user.supplierOwnerId : req.user._id;
     }
+    const affectedFares =
+      status === 'Cancelled' || status === 'Inactive'
+        ? await SeriesFare.find(query).lean()
+        : [];
     await SeriesFare.updateMany(query, { $set: { status } });
     clearFlightSearchCache();
+    clearB2BFlightSearchCache();
+
+    for (const sf of affectedFares) {
+      const tDate = sf.travelDate ? new Date(sf.travelDate).toISOString().split('T')[0] : '';
+      notifyB2BPartnersOfFlightChange({
+        seriesFareId: sf._id,
+        sfId: sf.sfId,
+        origin: sf.origin,
+        destination: sf.destination,
+        airline: sf.airline,
+        eventType: 'FLIGHT_CANCELLED',
+        oldSchedule: {
+          travelDate: tDate,
+          departureTime: sf.departureTime,
+          arrivalTime: sf.arrivalTime,
+          flightNo: sf.flightNo,
+          status: sf.status,
+        },
+        newSchedule: {
+          travelDate: tDate,
+          departureTime: sf.departureTime,
+          arrivalTime: sf.arrivalTime,
+          flightNo: sf.flightNo,
+          status,
+        },
+      }).catch(() => {});
+    }
+
     res.json({ message: 'Status updated successfully' });
   } catch (error: any) {
     res.status(500).json({ message: error.message });
@@ -1020,6 +1124,8 @@ export const bulkArchiveFares = async (req: AuthRequest, res: Response) => {
     }
     console.log('--- BULK ARCHIVE QUERY ---', JSON.stringify(query));
     const updateResult = await SeriesFare.updateMany(query, { $set: { isArchived } });
+    clearFlightSearchCache();
+    clearB2BFlightSearchCache();
     console.log('--- BULK ARCHIVE RESULT ---', updateResult);
     res.json({ message: 'Archive status updated successfully' });
   } catch (error: any) {
@@ -1036,6 +1142,8 @@ export const bulkModifyFares = async (req: AuthRequest, res: Response) => {
       query.supplierId = req.user.roles?.includes('SUPPLIER_STAFF') ? req.user.supplierOwnerId : req.user._id;
     }
     await SeriesFare.updateMany(query, { $set: updates });
+    clearFlightSearchCache();
+    clearB2BFlightSearchCache();
     res.json({ message: 'Fares modified successfully' });
   } catch (error: any) {
     res.status(500).json({ message: error.message });

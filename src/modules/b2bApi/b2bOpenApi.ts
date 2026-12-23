@@ -1,6 +1,6 @@
 // OpenAPI 3.1.0 Specification and Postman 2.1.0 Collection Generator for TrippeChalo India B2B API
 
-export const getOpenApiSpec = (baseUrl: string = 'https://api.trippechalo.com') => {
+export const getOpenApiSpec = (baseUrl: string = 'https://api.yatramandi.com') => {
   return {
     openapi: '3.1.0',
     info: {
@@ -26,11 +26,7 @@ Designed for high-throughput OTA integrations, corporate travel booking tools, a
     servers: [
       {
         url: `${baseUrl}/api/v1/b2b`,
-        description: 'Production API Gateway'
-      },
-      {
-        url: 'https://sandbox-api.trippechalo.com/api/v1/b2b',
-        description: 'Sandbox Test Environment'
+        description: 'TrippeChalo B2B API Gateway (Live & Sandbox via API Key)'
       }
     ],
     tags: [
@@ -179,9 +175,9 @@ Safely handles retries via the \`Idempotency-Key\` header. If a duplicate reques
             {
               name: 'Idempotency-Key',
               in: 'header',
-              required: false,
+              required: true,
               schema: { type: 'string', format: 'uuid', example: '7d6e4b21-4f18-4b72-9b22-421710ec9471' },
-              description: 'Unique UUID to prevent duplicate bookings upon network timeout retries.'
+              description: 'Required unique UUID (or provide clientBookingRef in body) to prevent duplicate bookings upon network timeout retries.'
             }
           ],
           requestBody: {
@@ -682,7 +678,7 @@ Safely handles retries via the \`Idempotency-Key\` header. If a duplicate reques
   };
 };
 
-export const getPostmanCollection = (partner?: any, isLive: boolean = false, baseUrl: string = 'https://api.trippechalo.com') => {
+export const getPostmanCollection = (partner?: any, isLive: boolean = false, baseUrl: string = 'https://api.yatramandi.com') => {
   const company = partner?.companyName || 'B2B Partner';
   const apiKey = isLive ? partner?.liveApiKey || 'tc_live_your_key' : partner?.testApiKey || 'tc_test_your_key';
   const username = partner?.username || 'partner_b2b';
@@ -698,7 +694,7 @@ Includes automated JWT extraction, Idempotency-Key generation, and CAS flight bo
       schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json'
     },
     variable: [
-      { key: 'baseUrl', value: isLive ? baseUrl : 'https://sandbox-api.trippechalo.com', type: 'string' },
+      { key: 'baseUrl', value: baseUrl, type: 'string' },
       { key: 'apiKey', value: apiKey, type: 'string' },
       { key: 'username', value: username, type: 'string' },
       { key: 'password', value: password, type: 'string' },

@@ -10,6 +10,7 @@ import B2BWalletTransaction from './b2bWalletTransaction.model';
 import Booking from '../bookings/booking.model';
 import User from '../users/user.model';
 import { clearFlightSearchCache } from '../searches/search.controller';
+import { createAdminNotification } from '../notifications/notification.controller';
 import { getOpenApiSpec, getPostmanCollection } from './b2bOpenApi';
 import { normalizeClientIp } from './b2bAuth.middleware';
 import { isDomesticItinerary, validateTravelDocument } from '../../utils/airport.service';
@@ -64,13 +65,47 @@ const sendB2BError = (res: Response, statusCode: number, code: string, message: 
   });
 };
 
+const B2B_CACHE_TTL_MS = 20 * 1000;
+const B2B_CACHE_MAX_ENTRIES = 500;
+const b2bSearchCache = new Map<
+  string,
+  { expiresAt: number; data: any; metaExtra: Record<string, any> }
+>();
+
+export const clearB2BFlightSearchCache = () => {
+  b2bSearchCache.clear();
+};
+
+const getB2BCache = (key: string) => {
+  const entry = b2bSearchCache.get(key);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    b2bSearchCache.delete(key);
+    return null;
+  }
+  return entry;
+};
+
+const setB2BCache = (key: string, data: any, metaExtra: Record<string, any>) => {
+  if (b2bSearchCache.size >= B2B_CACHE_MAX_ENTRIES) {
+    const firstKey = b2bSearchCache.keys().next().value;
+    if (firstKey) b2bSearchCache.delete(firstKey);
+  }
+  b2bSearchCache.set(key, {
+    expiresAt: Date.now() + B2B_CACHE_TTL_MS,
+    data,
+    metaExtra,
+  });
+};
+
 const calculateFlightPricing = (flight: any, markupPct: number) => {
-  const unitAdultFare = Math.round(flight.adtFare + flight.adtFare * (markupPct / 100));
+  const safeMarkup = Math.max(0, Number(markupPct) || 0);
+  const unitAdultFare = Math.round(flight.adtFare + flight.adtFare * (safeMarkup / 100));
   const baseFare = Math.round(unitAdultFare * 0.82);
   const taxAndCharges = unitAdultFare - baseFare;
   const unitChildFare = unitAdultFare;
   const baseInfant = Number(flight.infFare) > 0 ? Number(flight.infFare) : 1500;
-  const unitInfantFare = Math.round(baseInfant + baseInfant * (markupPct / 100));
+  const unitInfantFare = Math.round(baseInfant + baseInfant * (safeMarkup / 100));
 
   return { unitAdultFare, baseFare, taxAndCharges, unitChildFare, unitInfantFare };
 };
@@ -267,8 +302,13 @@ export const authenticateB2BClient = async (req: Request, res: Response) => {
 // 2. Available Sectors Controller
 export const getSectors = async (req: Request, res: Response) => {
   try {
-    const markup = req.b2bClient?.markupPercentage || 0;
+    const markup = Math.max(0, Number(req.b2bClient?.markupPercentage) || 0);
     const isLive = Boolean(req.isLiveMode);
+    const cacheKey = `sectors:${isLive ? 'LIVE' : 'SANDBOX'}:${markup}`;
+    const cached = getB2BCache(cacheKey);
+    if (cached) {
+      return sendB2BSuccess(res, 200, cached.data, cached.metaExtra);
+    }
 
     const matchQuery: any = {
       status: 'Active',
@@ -302,10 +342,13 @@ export const getSectors = async (req: Request, res: Response) => {
       { $sort: { origin: 1, destination: 1 } },
     ]);
 
-    return sendB2BSuccess(res, 200, sectors, {
+    const metaExtra = {
       count: sectors.length,
       environment: isLive ? 'PRODUCTION' : 'SANDBOX',
-    });
+    };
+    setB2BCache(cacheKey, sectors, metaExtra);
+
+    return sendB2BSuccess(res, 200, sectors, metaExtra);
   } catch (error: any) {
     return sendB2BError(res, 500, 'INTERNAL_SERVER_ERROR', error.message);
   }
@@ -358,6 +401,12 @@ export const searchFlights = async (req: Request, res: Response) => {
     const isLive = Boolean(req.isLiveMode);
     // Lap infants occupy 0 seats unless partner specifically configured infant seat allocation
     const requiredSeats = adults + children + (req.b2bClient?.infantRequiresSeat ? infants : 0);
+    const markup = Math.max(0, Number(req.b2bClient?.markupPercentage) || 0);
+    const searchCacheKey = `search:${isLive ? 'LIVE' : 'SANDBOX'}:${markup}:${origin}:${destination}:${String(date)}:${adults}:${children}:${infants}:${Boolean(req.b2bClient?.infantRequiresSeat)}`;
+    const cachedSearch = getB2BCache(searchCacheKey);
+    if (cachedSearch) {
+      return sendB2BSuccess(res, 200, cachedSearch.data, cachedSearch.metaExtra);
+    }
 
     const flights = await SeriesFare.find({
       status: 'Active',
@@ -375,7 +424,6 @@ export const searchFlights = async (req: Request, res: Response) => {
       return true;
     });
 
-    const markup = req.b2bClient?.markupPercentage || 0;
     const fareValidUntil = new Date(Date.now() + 15 * 60 * 1000).toISOString();
 
     const results = await Promise.all(
@@ -422,12 +470,15 @@ export const searchFlights = async (req: Request, res: Response) => {
       })
     );
 
-    return sendB2BSuccess(res, 200, results, {
+    const searchMetaExtra = {
       count: results.length,
       searchCriteria: { origin, destination, date, adults, children, infants },
       fareValidUntil,
       environment: isLive ? 'PRODUCTION' : 'SANDBOX',
-    });
+    };
+    setB2BCache(searchCacheKey, results, searchMetaExtra);
+
+    return sendB2BSuccess(res, 200, results, searchMetaExtra);
   } catch (error: any) {
     return sendB2BError(res, 500, 'INTERNAL_SERVER_ERROR', error.message);
   }
@@ -520,6 +571,16 @@ export const bookFlight = async (req: Request, res: Response) => {
           { field: 'sfId', issue: 'Missing or empty' },
           { field: 'passengers', issue: 'Must be an array with at least 1 passenger' },
         ]
+      );
+    }
+
+    if (Boolean(req.isLiveMode) && !idempotencyKey) {
+      return sendB2BError(
+        res,
+        400,
+        'IDEMPOTENCY_KEY_REQUIRED',
+        'An Idempotency-Key header (or clientBookingRef) is required for POST /flights/book in Live mode.',
+        [{ field: 'Idempotency-Key', issue: 'Missing required idempotency key' }]
       );
     }
 
@@ -680,6 +741,69 @@ export const bookFlight = async (req: Request, res: Response) => {
 
         const seatsRequired =
           adultCount + childCount + (req.b2bClient.infantRequiresSeat ? infantCount : 0);
+
+        // 5-Minute Duplicate Passenger Guard (protects against browser refresh / new Idempotency-Key)
+        const normalizeIncomingPaxSig = (list: any[]) =>
+          list
+            .map((p: any) => {
+              const fn = String(p.firstName || '').trim().toUpperCase();
+              const ln = String(p.lastName || '').trim().toUpperCase();
+              const tp = String(p.type || 'ADULT').trim().toUpperCase();
+              const dob = String(p.dob || '').trim().slice(0, 10);
+              const pass = String(p.passportNumber || p.passportNum || '').trim().toUpperCase();
+              return `${fn} ${ln}|${tp}|${dob}|${pass}`;
+            })
+            .sort()
+            .join('||');
+
+        const normalizeStoredPaxSig = (list: any[]) =>
+          list
+            .map((p: any) => {
+              const rawName = String(p.name || '')
+                .trim()
+                .toUpperCase()
+                .replace(/^(MR|MRS|MS|MSTR|MASTER|MISS)\.?\s+/i, '')
+                .replace(/\s+/g, ' ');
+              const tp = String(p.type || 'ADULT').trim().toUpperCase();
+              const dob = String(p.dob || '').trim().slice(0, 10);
+              const pass = String(p.passportNum || p.passportNumber || '').trim().toUpperCase();
+              return `${rawName}|${tp}|${dob}|${pass}`;
+            })
+            .sort()
+            .join('||');
+
+        const incomingSig = normalizeIncomingPaxSig(passengers);
+        const fiveMinsAgo = new Date(Date.now() - 5 * 60 * 1000);
+        const recentBookings = await Booking.find({
+          'details.b2bClientId': req.b2bClient._id,
+          'details.sfId': flight.sfId,
+          status: 'CONFIRMED',
+          createdAt: { $gte: fiveMinsAgo },
+        })
+          .select('bookingId details.pnr details.passengers')
+          .session(session)
+          .lean();
+
+        const duplicateBooking = recentBookings.find(
+          (b: any) =>
+            Array.isArray(b.details?.passengers) &&
+            normalizeStoredPaxSig(b.details.passengers) === incomingSig
+        );
+
+        if (duplicateBooking) {
+          throw new B2BCheckoutError(
+            409,
+            'DUPLICATE_BOOKING_DETECTED',
+            'A confirmed booking for the same flight and passenger(s) already exists in the last 5 minutes. Please verify the existing booking or retry after 5 minutes.',
+            [
+              {
+                existingBookingId: duplicateBooking.bookingId,
+                existingPnr:
+                  duplicateBooking.details?.pnr || duplicateBooking.bookingId,
+              },
+            ]
+          );
+        }
 
         if (flight.status === 'SoldOut' || flight.availableSeats < seatsRequired) {
           throw new B2BCheckoutError(
@@ -911,6 +1035,7 @@ export const bookFlight = async (req: Request, res: Response) => {
     }
 
     clearFlightSearchCache();
+    clearB2BFlightSearchCache();
     return sendB2BSuccess(res, 201, responseData, { environment });
   } catch (error: any) {
     const status = error instanceof B2BCheckoutError ? error.status : 500;
@@ -921,6 +1046,16 @@ export const bookFlight = async (req: Request, res: Response) => {
       await B2BCheckoutAttempt.updateOne(
         { _id: claimedAttemptId, status: 'PROCESSING' },
         { $set: { status: 'FAILED', errorCode: code, errorMessage: error.message } }
+      ).catch(() => {});
+    }
+
+    if (status >= 500) {
+      const partnerLabel = req.b2bClient?.companyName || req.b2bClient?._id || 'Unknown';
+      const idem = req.header('idempotency-key') || req.header('x-idempotency-key') || req.body?.clientBookingRef || 'N/A';
+      createAdminNotification(
+        'Partner API Booking Failure (500)',
+        `Partner ${partnerLabel} encountered a 500 error during /flights/book (Idempotency: ${idem}): ${error?.message || 'Internal Server Error'}`,
+        'SYSTEM'
       ).catch(() => {});
     }
 
@@ -1067,11 +1202,15 @@ export const getPartnerWalletTransactions = async (req: Request, res: Response) 
   }
 };
 
+const resolveRequestBaseUrl = (req: Request): string => {
+  const host = (req.header('x-forwarded-host') || req.get('host') || 'api.yatramandi.com').split(',')[0].trim();
+  const proto = (req.header('x-forwarded-proto') || req.protocol || 'https').split(',')[0].trim();
+  return `${proto}://${host}`;
+};
+
 // 10. OpenAPI 3.1 Spec Endpoint
 export const getOpenApiDoc = async (req: Request, res: Response) => {
-  const host = req.get('host') || 'api.trippechalo.com';
-  const protocol = req.protocol || 'https';
-  const baseUrl = `${protocol}://${host}`;
+  const baseUrl = resolveRequestBaseUrl(req);
   const spec = getOpenApiSpec(baseUrl);
   res.setHeader('Content-Type', 'application/json');
   return res.json(spec);
@@ -1080,9 +1219,7 @@ export const getOpenApiDoc = async (req: Request, res: Response) => {
 // 11. Postman Collection Endpoint
 export const getPostmanDoc = async (req: Request, res: Response) => {
   const isLive = req.query.env === 'live';
-  const host = req.get('host') || 'api.trippechalo.com';
-  const protocol = req.protocol || 'https';
-  const baseUrl = `${protocol}://${host}`;
+  const baseUrl = resolveRequestBaseUrl(req);
   const collection = getPostmanCollection(req.b2bClient, isLive, baseUrl);
   res.setHeader('Content-Type', 'application/json');
   res.setHeader('Content-Disposition', `attachment; filename=TrippeChalo_India_Postman_${isLive ? 'LIVE' : 'SANDBOX'}.json`);

@@ -17,7 +17,7 @@ interface EmailAttachment {
   content: string | Buffer; // Base64 string for Brevo, Buffer for Nodemailer
 }
 
-const sendEmail = async (to: string, subject: string, htmlContent: string, senderName: string = "TrippeChalo India", attachments?: EmailAttachment[]) => {
+export const sendEmail = async (to: string, subject: string, htmlContent: string, senderName: string = "TrippeChalo India", attachments?: EmailAttachment[]) => {
   if (!process.env.BREVO_API_KEY && (!process.env.EMAIL_USER || !process.env.EMAIL_PASS)) {
     console.warn('⚠️ Neither BREVO_API_KEY nor (EMAIL_USER + EMAIL_PASS) are set in .env. Skipping actual email send.');
     console.log(`[Simulated Email] To: ${to}, Subject: ${subject}`);

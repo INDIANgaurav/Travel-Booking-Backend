@@ -280,6 +280,60 @@ export const createFlightBooking = async (req: AuthRequest, res: Response) => {
       });
     }
 
+    // 1b. 5-Minute Duplicate Passenger Guard (protects against browser refresh / new idempotency key)
+    if (Array.isArray(details?.passengers) && details.passengers.length > 0) {
+      const normalizeOwnPaxSig = (list: any[]) =>
+        list
+          .map((p: any) => {
+            const fullName = p.name
+              ? String(p.name)
+                  .trim()
+                  .toUpperCase()
+                  .replace(/^(MR|MRS|MS|MSTR|MASTER|MISS)\.?\s+/i, '')
+                  .replace(/\s+/g, ' ')
+              : `${String(p.firstName || '').trim()} ${String(p.lastName || '').trim()}`
+                  .trim()
+                  .toUpperCase()
+                  .replace(/\s+/g, ' ');
+            const tp = String(p.type || 'ADULT').trim().toUpperCase();
+            const dob = String(p.dob || '').trim().slice(0, 10);
+            const pass = String(p.passportNumber || p.passportNum || '').trim().toUpperCase();
+            return `${fullName}|${tp}|${dob}|${pass}`;
+          })
+          .sort()
+          .join('||');
+
+      const incomingSig = normalizeOwnPaxSig(details.passengers);
+      const fiveMinsAgo = new Date(Date.now() - 5 * 60 * 1000);
+      const recentOwnBookings = await Booking.find({
+        user: req.user._id,
+        type: 'FLIGHT',
+        status: 'CONFIRMED',
+        createdAt: { $gte: fiveMinsAgo },
+      })
+        .select('bookingId details.from details.to details.flightNo details.pnr details.passengers date')
+        .lean();
+
+      const dupOwnBooking = recentOwnBookings.find((b: any) => {
+        const sameSector =
+          String(b.details?.from || '').toUpperCase() === String(details?.from || '').toUpperCase() &&
+          String(b.details?.to || '').toUpperCase() === String(details?.to || '').toUpperCase() &&
+          String(b.details?.flightNo || '').toUpperCase() === String(details?.flightNo || '').toUpperCase();
+        if (!sameSector || !Array.isArray(b.details?.passengers)) return false;
+        return normalizeOwnPaxSig(b.details.passengers) === incomingSig;
+      });
+
+      if (dupOwnBooking) {
+        return res.status(409).json({
+          code: 'DUPLICATE_BOOKING_DETECTED',
+          message:
+            'A confirmed booking for the same flight and passenger(s) already exists in the last 5 minutes. Please check My Bookings before retrying.',
+          existingBookingId: dupOwnBooking.bookingId,
+          existingPnr: dupOwnBooking.details?.pnr || dupOwnBooking.bookingId,
+        });
+      }
+    }
+
     // 2. Database-Level Atomic Active Attempt Protection (Requirements 1, 2, 6)
     // Find active checkout attempt for this exact user & passenger/flight combination
     const existingActiveAttempt = await CheckoutAttempt.findOne({
