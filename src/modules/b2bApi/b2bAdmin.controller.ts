@@ -283,10 +283,40 @@ export const updateB2BClient = async (req: Request, res: Response) => {
       await session.endSession();
     }
 
+    let portalCredentials: { email: string; password: string } | null = null;
+    if (status === 'Live' && currentClient.status !== 'Live' && updatedClient) {
+      const slug = (updatedClient.companyName || 'partner').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 10) || 'partner';
+      const plainPortalPassword = generateStrongPassword(slug);
+      const hashedPortalPassword = await bcrypt.hash(plainPortalPassword, 10);
+      const partnerEmail = (updatedClient.email || '').toLowerCase().trim();
+      let portalUser = await User.findOne({ email: partnerEmail });
+      if (!portalUser) {
+        portalUser = await User.create({
+          name: updatedClient.companyName || updatedClient.contactName || 'B2B Partner',
+          email: partnerEmail,
+          password: hashedPortalPassword,
+          roles: ['B2B_AGENT'],
+          isVerified: true,
+          status: 'ACTIVE',
+          companyName: updatedClient.companyName,
+        } as any);
+      } else {
+        const roles = Array.isArray(portalUser.roles) ? [...portalUser.roles] : [];
+        if (!roles.includes('B2B_AGENT')) roles.push('B2B_AGENT');
+        portalUser.roles = roles;
+        portalUser.password = hashedPortalPassword;
+        portalUser.isVerified = true;
+        (portalUser as any).status = 'ACTIVE';
+        await portalUser.save();
+      }
+      portalCredentials = { email: partnerEmail, password: plainPortalPassword };
+    }
+
     res.json({
       success: true,
       data: updatedClient,
       ...(issuedCredentials ? { issuedCredentials } : {}),
+      ...(portalCredentials ? { portalCredentials } : {}),
     });
   } catch (error: any) {
     res.status(500).json({ success: false, error: error.message });
