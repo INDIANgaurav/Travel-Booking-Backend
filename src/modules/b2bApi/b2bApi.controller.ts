@@ -661,6 +661,10 @@ export const bookFlight = async (req: Request, res: Response) => {
       const p = passengers[i];
       const pType = (p.type || 'ADULT').toString().trim().toUpperCase() as 'ADULT' | 'CHILD' | 'INFANT';
 
+      if (!routeScope.isDomestic && !p.dob) {
+        return sendB2BError(res, 422, 'DOB_REQUIRED', `Passenger #${i + 1}: Date of birth (dob) is required for international itineraries.`);
+      }
+
       if (p.dob) {
         const ageCheck = validateAgeForPassengerType(String(p.dob), pType, travelDate);
         if (!ageCheck.valid) {
@@ -672,8 +676,8 @@ export const bookFlight = async (req: Request, res: Response) => {
         isDomestic: routeScope.isDomestic,
         destinationCountry: routeScope.destinationCountry,
         travelDate,
-        requirePassport: Boolean((flightPreview as any).requiresPassport),
-        passportNumber: p.passportNumber,
+        requirePassport: !routeScope.isDomestic || Boolean((flightPreview as any).requiresPassport),
+        passportNumber: p.passportNumber || p.passportNo,
         passportExpiry: p.passportExpiry,
         nationality: p.nationality,
       });
